@@ -19,23 +19,23 @@ func DefaultRelearningSteps() []float64 {
 // interval limits, weights, fuzz and short-term settings, and learning steps.
 type Parameters struct {
 	RequestRetention float64 `json:"RequestRetention"`
-	// MaximumInterval is the maximum interval in days that the schedulers
-	// assign through Next and Repeat, applied after the ordering adjustments.
-	// Review outcomes keep a one-day minimum even when this value is below
-	// one, and Due is clamped to this value. Explicit LearningSteps and
-	// RelearningSteps are applied as configured and can exceed it. Intervals
-	// returned by NextState and NextStates are raw and are not capped.
+	// MaximumInterval is the maximum interval in days that the scheduler
+	// will assign to a card through Next and Repeat. This effect is applied after ordering adjustments.
+    // Settable in the range of [1, ∞).
+    // Explicit LearningSteps and
+	// RelearningSteps are applied as configured and ignore this value. Intervals
+	// returned by NextState and NextStates are raw and are also not capped.
 	MaximumInterval float64 `json:"MaximumInterval"`
 	W               Weights `json:"Weights"`
 	Decay           float64 `json:"Decay"`
 	Factor          float64 `json:"Factor"`
 	EnableShortTerm bool    `json:"EnableShortTerm"`
 	EnableFuzz      bool    `json:"EnableFuzz"`
-	// LearningSteps are the learning step delays in minutes, used only when
+	// LearningSteps are the learning step delays in minutes. Only used when
 	// EnableShortTerm is true. A step of 1440 minutes or more graduates the
 	// card to Review and is not capped by MaximumInterval.
 	LearningSteps []float64 `json:"LearningSteps"`
-	// RelearningSteps are the relearning step delays in minutes, used only
+	// RelearningSteps are the relearning step delays in minutes. Only used
 	// when EnableShortTerm is true. Steps of 1440 minutes or more are not
 	// capped by MaximumInterval.
 	RelearningSteps []float64 `json:"RelearningSteps"`
