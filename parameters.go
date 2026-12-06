@@ -18,15 +18,33 @@ func DefaultRelearningSteps() []float64 {
 // Parameters holds the FSRS scheduler configuration: retention target,
 // interval limits, weights, fuzz and short-term settings, and learning steps.
 type Parameters struct {
-	RequestRetention float64   `json:"RequestRetention"`
-	MaximumInterval  float64   `json:"MaximumInterval"`
-	W                Weights   `json:"Weights"`
-	Decay            float64   `json:"Decay"`
-	Factor           float64   `json:"Factor"`
-	EnableShortTerm  bool      `json:"EnableShortTerm"`
-	EnableFuzz       bool      `json:"EnableFuzz"`
-	LearningSteps    []float64 `json:"LearningSteps"`
-	RelearningSteps  []float64 `json:"RelearningSteps"`
+	RequestRetention float64 `json:"RequestRetention"`
+	// MaximumInterval is the maximum interval in days that the scheduler
+	// assigns to a card through [FSRS.Next] and [FSRS.Repeat], applied after
+	// the ordering adjustments. For Review outcomes, ScheduledDays keeps a
+	// one-day minimum even when this value is below one day, while Due is
+	// clamped to at most this many days from now. Explicit LearningSteps and
+	// RelearningSteps are applied as configured and ignore this value.
+	// Intervals returned by [Parameters.NextState] and [Parameters.NextStates]
+	// are raw and are also not capped.
+	//
+	// The value must be in the range (0, 36500]; 36500 is the hard upper
+	// bound. Values outside this range are rejected by [Parameters.Validate],
+	// and [NewFSRS] then replaces all parameters with [DefaultParam].
+	MaximumInterval float64 `json:"MaximumInterval"`
+	W               Weights `json:"Weights"`
+	Decay           float64 `json:"Decay"`
+	Factor          float64 `json:"Factor"`
+	EnableShortTerm bool    `json:"EnableShortTerm"`
+	EnableFuzz      bool    `json:"EnableFuzz"`
+	// LearningSteps are the learning step delays in minutes. Only used when
+	// EnableShortTerm is true. A step of 1440 minutes or more graduates the
+	// card to Review and is not capped by MaximumInterval.
+	LearningSteps []float64 `json:"LearningSteps"`
+	// RelearningSteps are the relearning step delays in minutes. Only used
+	// when EnableShortTerm is true. Steps of 1440 minutes or more are not
+	// capped by MaximumInterval.
+	RelearningSteps []float64 `json:"RelearningSteps"`
 	// seed is populated internally by the Scheduler before fuzz is applied.
 	// When calling [Parameters.ApplyFuzz] directly without going through a
 	// Scheduler (e.g. [FSRS.Repeat] or [FSRS.Next]), seed will be empty,
