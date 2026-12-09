@@ -37,7 +37,7 @@ go get github.com/open-spaced-repetition/go-fsrs/v4@latest
 `Repeat` and `Next` now return errors:
 
 ```go
-// v3 returned values directly
+// v4
 preview, err := f.Repeat(card, now)
 if err != nil {
 	return err
@@ -377,12 +377,14 @@ if res.RescheduleItem != nil {
 }
 ```
 
-For manual entries, `State` is required; `Due` is required when `State != New`;
-`Stability`/`Difficulty` are optional and inherit the current replay card, so
-set them on the entry that seeds a non-New state. If you seed a New state, set
-both `Review` and `Due` to valid timestamps; a zero `Review` with a non-zero
-`Due` computes `ScheduledDays` from year 1. `FirstDue` only sets the initial
-`Due`; it does not restore memory state.
+For manual entries, `State` is required; `Due` is required when `State != New`.
+On an entry that seeds a non-New state, omitted `Stability`/`Difficulty`
+inherit from the current replay card, so set them on that entry to override
+the inherited values. A New seed ignores both fields and the replay card's
+memory, producing a zero-memory card. Set `Review` and `Due` to valid
+timestamps; a zero `Review` with a non-zero `Due` computes `ScheduledDays`
+from year 1.
+`FirstDue` only sets the initial `Due`; it does not restore memory state.
 
 A partial replay seeded from a Learning/Relearning state also cannot restore
 `RemainingSteps`: `ReviewHistory` has no such field, and the replay card
@@ -397,7 +399,8 @@ Learning/Relearning cards.
 - `Now`: set it whenever you consume `RescheduleItem`. A zero value produces a
   zero `Review` timestamp and a `ScheduledDays` computed from year 1.
 - `UpdateMemoryState`: choose whether the final item adopts the replayed memory
-  or keeps the current card's memory.
+  or keeps the current card's memory. When the final replayed state is `New`,
+  neither applies: the item gets zero memory.
 - `SortReviews`: sort entries by `Review`.
 - `SkipManual`: drop manual entries; do not use it when a manual entry seeds a
   partial history.
@@ -405,7 +408,11 @@ Learning/Relearning cards.
 Replay uses v4 weights and FSRS-6 formulas, so it is a rebuild, not a lossless
 conversion. The cards in `Collections` have recomputed counters. The optional
 `RescheduleItem` is derived from the input card (`Reps+1`, current `Lapses`,
-or fresh counters for a New card), not from the replay count.
+or fresh counters for a New card), not from the replay count. Its
+`RemainingSteps` likewise comes from the input card (0 when the final state
+is `New`), not from the last `Collections` card. If you persist
+`RescheduleItem` as the final card after a full-history replay, copy
+`RemainingSteps` from the last `Collections` card first.
 
 ## 3. Verify and roll out
 
