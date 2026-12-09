@@ -169,8 +169,8 @@ If your JSON may omit fields, use pointers or a map so missing values keep the
 | v3 `Card` | v4 `Card` | Action |
 | --- | --- | --- |
 | `Due` | `Due` | Keep |
-| `Stability` | `Stability` | Repair if out of range |
-| `Difficulty` | `Difficulty` | Repair if out of range |
+| `Stability` | `Stability` | Clamp to `[SMin, SMax]` (`[0.001, 36500]`) on non-New cards (migration recipe below); bounds are new in v4 — v3 allowed values below `SMin` (including zero), above `SMax`, and `NaN` |
+| `Difficulty` | `Difficulty` | Clamp to `[DMin, DMax]` (`[1, 10]`) on non-New cards (migration recipe below); bounds unchanged from v3; the recipe maps `NaN` to `DMin` |
 | `ElapsedDays` | Removed | Ignore; v4 derives it from `LastReview` |
 | `ScheduledDays` | `ScheduledDays` | Reset if above 36500 |
 | `Reps`, `Lapses` | `Reps`, `Lapses` | Keep |
