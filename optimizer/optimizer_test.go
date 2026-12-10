@@ -1,6 +1,7 @@
 package optimizer
 
 import (
+	"fmt"
 	"math"
 	"testing"
 )
@@ -267,6 +268,117 @@ func TestPrepareTrainingDataKeepsLargeInitGroup(t *testing.T) {
 	}
 }
 
+func TestRecencyWeightedItemsTieBreak(t *testing.T) {
+	// 16 tied items (above the pdqsort insertion-sort threshold): within the
+	// tie, earlier original indices must receive lower weights.
+	const n = 16
+	items := make([]FSRSItem, n)
+	for i := range items {
+		items[i] = FSRSItem{Reviews: make([]FSRSReview, 2)}
+	}
+
+	weighted := RecencyWeightedItems(items)
+	length := float64(n - 1)
+	for i := range items {
+		want := 0.25 + 0.75*math.Pow(float64(i)/length, 3)
+		if !approxEqual(weighted[i].Weight, want, 1e-12) {
+			t.Errorf("item %d: weight = %v, want %v", i, weighted[i].Weight, want)
+		}
+	}
+}
+
+func TestRecencyWeightedItemsUsesCubicCurve(t *testing.T) {
+	items := []FSRSItem{
+		{Reviews: make([]FSRSReview, 5)},
+		{Reviews: make([]FSRSReview, 1)},
+		{Reviews: make([]FSRSReview, 3)},
+		{Reviews: make([]FSRSReview, 2)},
+		{Reviews: make([]FSRSReview, 4)},
+	}
+
+	weighted := RecencyWeightedItems(items)
+	if len(weighted) != len(items) {
+		t.Fatalf("got %d weighted items, want %d", len(weighted), len(items))
+	}
+
+	// Items are sorted by review count ascending; the cubic recency weight
+	// uses the sorted position over max(n-1, 1).
+	length := float64(len(items) - 1)
+	wantByCount := map[int]float64{
+		1: 0.25,
+		2: 0.25 + 0.75*math.Pow(1/length, 3),
+		3: 0.25 + 0.75*math.Pow(2/length, 3),
+		4: 0.25 + 0.75*math.Pow(3/length, 3),
+		5: 1.0,
+	}
+
+	for i, item := range items {
+		want := wantByCount[len(item.Reviews)]
+		if !approxEqual(weighted[i].Weight, want, 1e-12) {
+			t.Errorf("item %d (reviews=%d): weight = %v, want %v", i, len(item.Reviews), weighted[i].Weight, want)
+		}
+		if len(weighted[i].Item.Reviews) != len(item.Reviews) {
+			t.Errorf("item %d: order changed, got %d reviews, want %d", i, len(weighted[i].Item.Reviews), len(item.Reviews))
+		}
+	}
+
+	single := RecencyWeightedItems(items[:1])
+	if len(single) != 1 || single[0].Weight != 0.25 {
+		t.Errorf("single item: got %v, want one item with weight 0.25", single)
+	}
+}
+
+func TestCalculateAverageRecall(t *testing.T) {
+	items := []FSRSItem{
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 1}}}, // Pass
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}}}, // Pass
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 1}}}, // Fail
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 2, DeltaT: 1}}}, // Pass
+	}
+
+	avgRecall := CalculateAverageRecall(items)
+
+	// 3 out of 4 passed (rating > 1)
+	expected := 0.75
+	if !approxEqual(avgRecall, expected, 0.01) {
+		t.Errorf("Average recall = %f, expected %f", avgRecall, expected)
+	}
+
+	if got := CalculateAverageRecall(nil); got != 0 {
+		t.Errorf("empty input: got %v, want 0", got)
+	}
+
+	// Items without reviews are skipped, and recall is scored on the current
+	// review (a same-day lapse after a long-term pass still counts as fail).
+	items = append(items, FSRSItem{})
+	items = append(items, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 5}, {Rating: 1, DeltaT: 0}}})
+	if got := CalculateAverageRecall(items); !approxEqual(got, 0.6, 1e-12) {
+		t.Errorf("with empty and same-day-current items: got %v, want 0.6 (3 passes of 5 scored)", got)
+	}
+}
+
+func TestFilterBySeqLen(t *testing.T) {
+	items := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: make([]FSRSReview, 2)}, Weight: 0.1},
+		{Item: FSRSItem{Reviews: make([]FSRSReview, 3)}, Weight: 0.2},
+		{Item: FSRSItem{Reviews: make([]FSRSReview, 4)}, Weight: 0.3},
+	}
+	filtered := FilterBySeqLen(items, 3)
+	wantLens := []int{2, 3}
+	wantWeights := []float64{0.1, 0.2}
+	if len(filtered) != len(wantLens) {
+		t.Fatalf("got %d items, want %d", len(filtered), len(wantLens))
+	}
+	for i := range wantLens {
+		if len(filtered[i].Item.Reviews) != wantLens[i] {
+			t.Errorf("item %d: reviews = %d, want %d", i, len(filtered[i].Item.Reviews), wantLens[i])
+		}
+		if filtered[i].Weight != wantWeights[i] {
+			t.Errorf("item %d: weight = %v, want %v", i, filtered[i].Weight, wantWeights[i])
+		}
+	}
+}
+
 func TestFilterOutlierSortsGroupsForRemoval(t *testing.T) {
 	items := make([]FSRSItem, 0, 50)
 	for i := 0; i < 15; i++ {
@@ -373,6 +485,157 @@ func TestRMatrixIndex(t *testing.T) {
 			t.Errorf("%s: RMatrixIndex() = (%d, %d, %d), want (%d, %d, %d)",
 				tc.name, deltaBin, lengthBin, lapseBin, tc.wantDelta, tc.wantLength, tc.wantLapse)
 		}
+	}
+}
+
+func TestGroupByFirstRating(t *testing.T) {
+	items := []FSRSItem{
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 5}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 5}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 2, DeltaT: 10}}},
+		{Reviews: []FSRSReview{{Rating: 4, DeltaT: 0}, {Rating: 3, DeltaT: 7}}},
+		{Reviews: []FSRSReview{{Rating: 1, DeltaT: 0}, {Rating: 4, DeltaT: 5}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 5}, {Rating: 1, DeltaT: 0}}},
+		{Reviews: []FSRSReview{{Rating: 5, DeltaT: 0}, {Rating: 3, DeltaT: 5}}},
+		{Reviews: []FSRSReview{{Rating: 0, DeltaT: 0}, {Rating: 3, DeltaT: 5}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 5}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 0}}},
+	}
+
+	grouped := GroupByFirstRating(items)
+	want := map[uint32][]AverageRecall{
+		1: {{DeltaT: 5, Recall: 1, Count: 1}},
+		3: {{DeltaT: 5, Recall: 2.0 / 3.0, Count: 3}, {DeltaT: 10, Recall: 1, Count: 1}},
+		4: {{DeltaT: 7, Recall: 1, Count: 1}},
+	}
+	if len(grouped) != len(want) {
+		t.Fatalf("got %d ratings, want %d: %v", len(grouped), len(want), grouped)
+	}
+	for rating, wantGroup := range want {
+		gotGroup := grouped[rating]
+		if len(gotGroup) != len(wantGroup) {
+			t.Fatalf("rating %d: got %d groups, want %d", rating, len(gotGroup), len(wantGroup))
+		}
+		for i := range wantGroup {
+			if gotGroup[i] != wantGroup[i] {
+				t.Errorf("rating %d group %d = %+v, want %+v", rating, i, gotGroup[i], wantGroup[i])
+			}
+		}
+	}
+}
+
+func TestTotalRatingCount(t *testing.T) {
+	grouped := map[uint32][]AverageRecall{
+		3: {{DeltaT: 5, Recall: 0.5, Count: 2}, {DeltaT: 10, Recall: 1, Count: 3}},
+		4: {{DeltaT: 7, Recall: 1, Count: 4}},
+	}
+	want := map[uint32]uint32{3: 5, 4: 4}
+	got := TotalRatingCount(grouped)
+	if len(got) != len(want) {
+		t.Fatalf("got %d ratings, want %d: %v", len(got), len(want), got)
+	}
+	for rating, wantCount := range want {
+		if got[rating] != wantCount {
+			t.Errorf("rating %d: count = %d, want %d", rating, got[rating], wantCount)
+		}
+	}
+	if got := TotalRatingCount(map[uint32][]AverageRecall{}); len(got) != 0 {
+		t.Errorf("empty input: got %v, want empty map", got)
+	}
+}
+
+func TestShuffleItems(t *testing.T) {
+	mk := func() []WeightedFSRSItem {
+		items := make([]WeightedFSRSItem, 8)
+		for i := range items {
+			items[i].Weight = float64(i)
+		}
+		return items
+	}
+	order := func(items []WeightedFSRSItem) []int {
+		out := make([]int, len(items))
+		for i, item := range items {
+			out[i] = int(item.Weight)
+		}
+		return out
+	}
+
+	items := mk()
+	ShuffleItems(items, 42)
+	want := []int{0, 3, 6, 7, 4, 5, 2, 1}
+	got := order(items)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("seed 42: permutation = %v, want %v", got, want)
+		}
+	}
+
+	again := mk()
+	ShuffleItems(again, 42)
+	if againOrder := order(again); fmt.Sprint(againOrder) != fmt.Sprint(got) {
+		t.Errorf("same seed: permutation = %v, want %v", againOrder, got)
+	}
+
+	other := mk()
+	ShuffleItems(other, 43)
+	otherOrder := order(other)
+	if fmt.Sprint(otherOrder) == fmt.Sprint(got) {
+		t.Errorf("seed 43 produced the same permutation as seed 42: %v", otherOrder)
+	}
+	seen := make([]bool, 8)
+	for _, idx := range otherOrder {
+		if idx < 0 || idx >= len(seen) || seen[idx] {
+			t.Fatalf("seed 43: permutation %v is not a rearrangement of 0..7", otherOrder)
+		}
+		seen[idx] = true
+	}
+
+	seeded := mk()
+	ShuffleItems(seeded, 7)
+	wantSeed7 := []int{6, 0, 1, 5, 3, 7, 4, 2}
+	if got := order(seeded); fmt.Sprint(got) != fmt.Sprint(wantSeed7) {
+		t.Errorf("seed 7: permutation = %v, want %v", got, wantSeed7)
+	}
+}
+
+func TestBatchItems(t *testing.T) {
+	items := make([]WeightedFSRSItem, 5)
+	for i := range items {
+		items[i].Weight = float64(i)
+	}
+	check := func(name string, batches [][]WeightedFSRSItem, want [][]int) {
+		t.Helper()
+		if len(batches) != len(want) {
+			t.Fatalf("%s: got %d batches, want %d", name, len(batches), len(want))
+		}
+		for i := range want {
+			if len(batches[i]) != len(want[i]) {
+				t.Fatalf("%s: batch %d has %d items, want %d", name, i, len(batches[i]), len(want[i]))
+			}
+			for j, wantWeight := range want[i] {
+				if got := batches[i][j].Weight; got != float64(wantWeight) {
+					t.Errorf("%s: batch %d item %d weight = %v, want %d", name, i, j, got, wantWeight)
+				}
+			}
+		}
+	}
+	check("pairs with partial last batch", BatchItems(items, 2), [][]int{{0, 1}, {2, 3}, {4}})
+	check("zero size uses default", BatchItems(items, 0), [][]int{{0, 1, 2, 3, 4}})
+	check("size above length", BatchItems(items, 10), [][]int{{0, 1, 2, 3, 4}})
+	check("negative size uses default", BatchItems(items, -3), [][]int{{0, 1, 2, 3, 4}})
+	check("max size does not overflow", BatchItems(items[:2], int(^uint(0)>>1)), [][]int{{0, 1}})
+
+	many := make([]WeightedFSRSItem, 513)
+	for i := range many {
+		many[i].Weight = float64(i)
+	}
+	defaultBatches := BatchItems(many, 0)
+	if len(defaultBatches) != 2 || len(defaultBatches[0]) != 512 || len(defaultBatches[1]) != 1 {
+		t.Fatalf("default size with 513 items: got %d batches (first %d items), want 2 batches (512+1)",
+			len(defaultBatches), len(defaultBatches[0]))
+	}
+	if batches := BatchItems(nil, 3); len(batches) != 0 {
+		t.Errorf("empty input: got %d batches, want 0", len(batches))
 	}
 }
 
@@ -561,6 +824,25 @@ func TestFilterOutlierPerRatingTarget(t *testing.T) {
 	for key, wantCount := range wantCross {
 		if crossGot[key] != wantCount {
 			t.Errorf("target crossing: bucket %v kept %d, want %d", key, crossGot[key], wantCount)
+		}
+	}
+}
+
+func TestClamp(t *testing.T) {
+	cases := []struct {
+		value, min, max, want float64
+	}{
+		{-1, 0, 1, 0},
+		{0, 0, 1, 0},
+		{0.5, 0, 1, 0.5},
+		{1, 0, 1, 1},
+		{2, 0, 1, 1},
+		{5, 10, 20, 10},
+		{25, 10, 20, 20},
+	}
+	for _, tc := range cases {
+		if got := Clamp(tc.value, tc.min, tc.max); got != tc.want {
+			t.Errorf("Clamp(%v, %v, %v) = %v, want %v", tc.value, tc.min, tc.max, got, tc.want)
 		}
 	}
 }
