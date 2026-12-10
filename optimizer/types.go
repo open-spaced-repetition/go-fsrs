@@ -1,0 +1,224 @@
+package optimizer
+
+import "math"
+
+// FSRSReview represents a single review event.
+type FSRSReview struct {
+	// Rating is the user's rating (1=Again, 2=Hard, 3=Good, 4=Easy).
+	Rating uint32 `json:"rating"`
+	// DeltaT is the number of days since the previous review. A zero value
+	// marks either the first review or a same-day review.
+	DeltaT uint32 `json:"delta_t"`
+}
+
+// FSRSItem is a card prefix: Reviews contains the prior history followed by the
+// review being scored as its last element.
+type FSRSItem struct {
+	Reviews []FSRSReview `json:"reviews"`
+}
+
+// WeightedFSRSItem adds the recency weight used by training.
+type WeightedFSRSItem struct {
+	Item   FSRSItem
+	Weight float64
+}
+
+// MemoryState represents the stability and difficulty of a card.
+type MemoryState struct {
+	Stability  float64
+	Difficulty float64
+}
+
+// History returns all reviews except the last one (the current review).
+func (item *FSRSItem) History() []FSRSReview {
+	if len(item.Reviews) <= 1 {
+		return nil
+	}
+	return item.Reviews[:len(item.Reviews)-1]
+}
+
+// Current returns the last review (the one being evaluated).
+func (item *FSRSItem) Current() *FSRSReview {
+	if len(item.Reviews) == 0 {
+		return nil
+	}
+	return &item.Reviews[len(item.Reviews)-1]
+}
+
+// LongTermReviewCount returns the number of reviews with DeltaT > 0.
+func (item *FSRSItem) LongTermReviewCount() int {
+	count := 0
+	for _, review := range item.Reviews {
+		if review.DeltaT > 0 {
+			count++
+		}
+	}
+	return count
+}
+
+// FirstLongTermReview returns the first review with DeltaT > 0.
+func (item *FSRSItem) FirstLongTermReview() *FSRSReview {
+	for i := range item.Reviews {
+		if item.Reviews[i].DeltaT > 0 {
+			return &item.Reviews[i]
+		}
+	}
+	return nil
+}
+
+// R-matrix binning bases' logarithms, computed once: RMatrixIndex runs per
+// evaluated item and would otherwise recompute them on every call.
+var (
+	rmatrixLog362 = math.Log(3.62)
+	rmatrixLog189 = math.Log(1.89)
+	rmatrixLog173 = math.Log(1.73)
+)
+
+// RMatrixIndex returns binned indices for R-matrix evaluation.
+func (item *FSRSItem) RMatrixIndex() (deltaTBin, lengthBin, lapseBin uint32) {
+	current := item.Current()
+	if current == nil {
+		return 0, 0, 0
+	}
+
+	deltaT := float64(current.DeltaT)
+	if deltaT <= 0 {
+		deltaT = 1 // Avoid log(0)
+	}
+	deltaTBin = uint32(math.Round(2.48 * math.Exp(math.Floor(math.Log(deltaT)/rmatrixLog362)*rmatrixLog362) * 100.0))
+
+	length := float64(item.LongTermReviewCount() + 1)
+	if length <= 0 {
+		length = 1
+	}
+	lengthBin = uint32(math.Round(1.99 * math.Exp(math.Floor(math.Log(length)/rmatrixLog189)*rmatrixLog189)))
+
+	// Count lapses (Again ratings with delta_t > 0)
+	lapse := 0
+	for _, review := range item.History() {
+		if review.Rating == 1 && review.DeltaT > 0 {
+			lapse++
+		}
+	}
+
+	if lapse == 0 {
+		return deltaTBin, lengthBin, 0
+	}
+
+	lapseBin = uint32(math.Round(1.65 * math.Exp(math.Floor(math.Log(float64(lapse))/rmatrixLog173)*rmatrixLog173)))
+	return deltaTBin, lengthBin, lapseBin
+}
+
+// Parameter bounds used by clipping, validation, and parity checks.
+const (
+	// SMin and SMax bound stability.
+	SMin = 0.001
+	SMax = 36500.0
+	// DMin and DMax bound difficulty.
+	DMin = 1.0
+	DMax = 10.0
+	// InitSMax is the upper bound of the S0 search.
+	InitSMax = 100.0
+	// NumParams is the FSRS-6 weight count.
+	NumParams = 21
+)
+
+// FSRS5DefaultDecay is the default decay for FSRS v5.
+const FSRS5DefaultDecay = 0.5
+
+// FSRS6DefaultDecay is the default decay for FSRS v6.
+const FSRS6DefaultDecay = 0.1542
+
+// defaultParameters are the FSRS v6 default weights. Internal code treats the
+// array as read-only.
+var defaultParameters = [NumParams]float64{
+	0.212, 1.2931, 2.3065, 8.2956, // W[0-3]: Initial stability for ratings 1-4
+	6.4133, 0.8334, 3.0194, 0.001, // W[4-7]: Difficulty parameters
+	1.8722, 0.1666, 0.796, 1.4835, // W[8-11]: Success stability and failure base
+	0.0614, 0.2629, 1.6483, 0.6014, // W[12-15]: Failure stability and hard penalty
+	1.8729, 0.5425, 0.0912, 0.0658, // W[16-19]: Easy bonus and short-term stability
+	FSRS6DefaultDecay, // W[20]: Decay
+}
+
+// paramsStdDev are the standard deviations used by L2 regularization.
+var paramsStdDev = [NumParams]float64{
+	6.43, 9.66, 17.58, 27.85, 0.57, 0.28, 0.6, 0.12, 0.39, 0.18,
+	0.33, 0.3, 0.09, 0.16, 0.57, 0.25, 1.03, 0.31, 0.32, 0.14, 0.27,
+}
+
+// TrainingConfig holds the hyperparameters for one optimization run. Start
+// from DefaultTrainingConfig and override only the fields you need.
+type TrainingConfig struct {
+	// NumEpochs is the number of passes over the training set. 0 uses 5.
+	NumEpochs int
+	// BatchSize is the number of items per Adam step. 0 uses 512.
+	BatchSize int
+	// LearningRate is the Adam learning rate. 0 uses 0.04.
+	LearningRate float64
+	// Gamma is the L2 regularization strength; 0 disables L2. The recommended
+	// value is 0.5.
+	Gamma float64
+	// MaxSeqLen is the maximum review-history length. 0 uses 64.
+	MaxSeqLen int
+	// Seed initializes the per-epoch shuffle.
+	Seed int64
+	// FreezeInitialStability keeps W[0:4] fixed during training.
+	FreezeInitialStability bool
+	// EnableShortTerm selects the short-term scheduling path. When false,
+	// W[17:20] are zeroed on every returned parameter set and same-day reviews
+	// follow the long-term path. DefaultTrainingConfig sets this to true; a
+	// zero-value TrainingConfig disables it.
+	EnableShortTerm bool
+	// NumRelearningSteps is the relearning-step count used by clipping. 0 uses 1.
+	NumRelearningSteps int
+}
+
+// DefaultTrainingConfig returns the recommended training configuration.
+func DefaultTrainingConfig() TrainingConfig {
+	return TrainingConfig{
+		NumEpochs:              5,
+		BatchSize:              512,
+		LearningRate:           0.04,
+		Gamma:                  0.5,
+		MaxSeqLen:              64,
+		Seed:                   2023,
+		FreezeInitialStability: false,
+		EnableShortTerm:        true,
+		NumRelearningSteps:     1,
+	}
+}
+
+// ComputeParametersInput holds the input for a parameter computation run.
+type ComputeParametersInput struct {
+	// TrainSet is a set of card prefixes. Each item needs at least two reviews
+	// and ratings in 1-4.
+	TrainSet []FSRSItem
+	// Config is optional; nil uses DefaultTrainingConfig. A non-nil config is
+	// used as-is, so start from DefaultTrainingConfig when overriding a field.
+	Config *TrainingConfig
+	// ProgressFunc receives the global current and total work units after each
+	// batch. It is optional.
+	ProgressFunc func(current, total int)
+}
+
+// ProgressState represents training progress. ItemsProcessed resets at each
+// epoch; Current and Total expose the global counters.
+type ProgressState struct {
+	Epoch          int
+	EpochTotal     int
+	ItemsProcessed int
+	ItemsTotal     int
+}
+
+// Current returns the current global progress as a single number.
+func (p *ProgressState) Current() int {
+	if p.Epoch == 0 {
+		return 0
+	}
+	return (p.Epoch-1)*p.ItemsTotal + p.ItemsProcessed
+}
+
+// Total returns the total global work units.
+func (p *ProgressState) Total() int {
+	return p.EpochTotal * p.ItemsTotal
+}
