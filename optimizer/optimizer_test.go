@@ -3,7 +3,10 @@ package optimizer
 import (
 	"fmt"
 	"math"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func approxEqual(a, b, tolerance float64) bool {
@@ -308,6 +311,480 @@ func TestBCELoss(t *testing.T) {
 	})
 }
 
+func TestAdam(t *testing.T) {
+	adam := NewAdam(0.1, 3)
+
+	params := []float64{1.0, 2.0, 3.0}
+	grad := []float64{0.1, 0.2, 0.3}
+
+	// First step
+	newParams := adam.Step(grad, params)
+
+	// Parameters should have moved in the opposite direction of gradients
+	for i := range params {
+		if newParams[i] >= params[i] {
+			t.Errorf("Parameter %d should have decreased: %f >= %f", i, newParams[i], params[i])
+		}
+	}
+
+	// Exact first-step magnitude: bias-corrected Adam moves ~lr (0.1) per
+	// parameter regardless of gradient scale.
+	for i, want := range []float64{0.9, 1.9, 2.9} {
+		if !approxEqual(newParams[i], want, 1e-6) {
+			t.Errorf("first step param %d = %v, want ~%v", i, newParams[i], want)
+		}
+	}
+
+	// Second step with reversed gradients pins the beta weighting:
+	// swapping Beta1/Beta2 defaults changes this step.
+	newParams = adam.Step([]float64{0.3, 0.2, 0.1}, newParams)
+	for i, want := range []float64{0.80822190220558987, 1.8000000100000002, 2.8128936121571955} {
+		if !approxEqual(newParams[i], want, 1e-9) {
+			t.Errorf("second step param %d = %v, want %v", i, newParams[i], want)
+		}
+	}
+
+	// Multiple steps should continue to update
+	for step := 0; step < 10; step++ {
+		newParams = adam.Step(grad, newParams)
+	}
+
+	// After many steps, parameters should have decreased significantly
+	for i := range params {
+		if newParams[i] >= params[i]-0.1 {
+			t.Errorf("After 10 steps, parameter %d should have decreased more: %f", i, newParams[i])
+		}
+	}
+
+	// Constructor and step validation panic on unusable hyperparameters
+	// and length mismatches instead of propagating NaN or silently no-oping.
+	mustPanicAdam := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s: expected panic", name)
+			}
+		}()
+		fn()
+	}
+	mustPanicAdam("NewAdamWithConfig beta1=1", func() { _ = NewAdamWithConfig(0.1, 1, 0.999, 1e-8, 3) })
+	mustPanicAdam("NewAdamWithConfig beta2=1", func() { _ = NewAdamWithConfig(0.1, 0.9, 1, 1e-8, 3) })
+	mustPanicAdam("NewAdamWithConfig beta2<0", func() { _ = NewAdamWithConfig(0.1, 0.9, -0.5, 1e-8, 3) })
+	mustPanicAdam("NewAdamWithConfig epsilon=0", func() { _ = NewAdamWithConfig(0.1, 0.9, 0.999, 0, 3) })
+	mustPanicAdam("NewAdamWithConfig lr<0", func() { _ = NewAdamWithConfig(-0.1, 0.9, 0.999, 1e-8, 3) })
+	mustPanicAdam("NewAdamWithConfig lr=NaN", func() { _ = NewAdamWithConfig(math.NaN(), 0.9, 0.999, 1e-8, 3) })
+	mustPanicAdam("Adam.Step length mismatch", func() { _ = adam.Step([]float64{0.1}, []float64{1, 2, 3}) })
+	mustPanicAdam("SGD.Step length mismatch", func() { _ = NewSGD(0.1, 0.9, 3).Step([]float64{0.1, 0.2}, []float64{1, 2, 3}) })
+	mustPanicAdam("NewSGD lr<0", func() { _ = NewSGD(-0.1, 0.9, 3) })
+	mustPanicAdam("NewSGD momentum=1", func() { _ = NewSGD(0.1, 1, 3) })
+	mustPanicAdam("NewSGD momentum NaN", func() { _ = NewSGD(0.1, math.NaN(), 3) })
+	mustPanicAdam("NewSGD momentum<0", func() { _ = NewSGD(0.1, -0.1, 3) })
+	mustPanicAdam("NewAdam paramCount<0", func() { _ = NewAdam(0.1, -1) })
+	mustPanicAdam("NewSGD paramCount<0", func() { _ = NewSGD(0.1, 0.9, -1) })
+	mustPanicAdam("StepWithLR lr=NaN", func() { _ = adam.StepWithLR([]float64{0.1, 0.2, 0.3}, []float64{1, 2, 3}, math.NaN()) })
+	mustPanicAdam("Step stored Beta1=1", func() {
+		bad := NewAdam(0.1, 3)
+		bad.Beta1 = 1
+		_ = bad.Step([]float64{0.1, 0.2, 0.3}, []float64{1, 2, 3})
+	})
+	mustPanicAdam("SGD.Step stored Momentum NaN", func() {
+		bad := NewSGD(0.1, 0.9, 3)
+		bad.Momentum = math.NaN()
+		_ = bad.Step([]float64{0.1, 0.2, 0.3}, []float64{1, 2, 3})
+	})
+	// Stored LearningRate is revalidated at Step entry: a post-
+	// construction NaN/negative LR panics before mutating any state.
+	for _, badLR := range []float64{math.NaN(), -0.1} {
+		badAdam := NewAdam(0.1, 3)
+		badAdam.LearningRate = badLR
+		badParams := []float64{1, 2, 3}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("Adam.Step with stored LearningRate=%v did not panic", badLR)
+				}
+			}()
+			_ = badAdam.Step([]float64{0.1, 0.2, 0.3}, badParams)
+		}()
+		if badAdam.T != 0 {
+			t.Errorf("Adam.Step stored LR=%v: T = %d, want unchanged 0", badLR, badAdam.T)
+		}
+		for i := range badParams {
+			if badParams[i] != float64(i+1) {
+				t.Errorf("Adam.Step stored LR=%v: params[%d] = %v, want unchanged %v", badLR, i, badParams[i], i+1)
+			}
+			if badAdam.M[i] != 0 || badAdam.V[i] != 0 {
+				t.Errorf("Adam.Step stored LR=%v: state[%d] = (%v, %v), want unchanged zeros", badLR, i, badAdam.M[i], badAdam.V[i])
+			}
+		}
+
+		badSGD := NewSGD(0.1, 0.9, 3)
+		badSGD.LearningRate = badLR
+		sgdParams := []float64{1, 2, 3}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("SGD.Step with stored LearningRate=%v did not panic", badLR)
+				}
+			}()
+			_ = badSGD.Step([]float64{0.1, 0.2, 0.3}, sgdParams)
+		}()
+		for i := range sgdParams {
+			if sgdParams[i] != float64(i+1) {
+				t.Errorf("SGD.Step stored LR=%v: params[%d] = %v, want unchanged %v", badLR, i, sgdParams[i], i+1)
+			}
+			if badSGD.Velocity[i] != 0 {
+				t.Errorf("SGD.Step stored LR=%v: Velocity[%d] = %v, want unchanged 0", badLR, i, badSGD.Velocity[i])
+			}
+		}
+	}
+	mustPanicAdam("NewAdam lr<0", func() { _ = NewAdam(-0.1, 3) })
+	mustPanicAdam("NewAdam lr=NaN", func() { _ = NewAdam(math.NaN(), 3) })
+	mustPanicAdam("NewAdamWithConfig beta1 NaN", func() { _ = NewAdamWithConfig(0.1, math.NaN(), 0.999, 1e-8, 3) })
+	mustPanicAdam("NewAdamWithConfig beta2 NaN", func() { _ = NewAdamWithConfig(0.1, 0.9, math.NaN(), 1e-8, 3) })
+	mustPanicAdam("NewAdamWithConfig epsilon NaN", func() { _ = NewAdamWithConfig(0.1, 0.9, 0.999, math.NaN(), 3) })
+	mustPanicAdam("NewAdamWithConfig epsilon<0", func() { _ = NewAdamWithConfig(0.1, 0.9, 0.999, -1e-8, 3) })
+	mustPanicAdam("NewAdamWithConfig epsilon=+Inf", func() { _ = NewAdamWithConfig(0.1, 0.9, 0.999, math.Inf(1), 3) })
+
+	// A grad==params!=state mismatch panics before any mutation: T and
+	// the moment/velocity buffers stay untouched, not partially updated.
+	stateAdam := NewAdam(0.1, 2)
+	stateGrad := []float64{0.1, 0.2, 0.3}
+	stateParams := []float64{1, 2, 3}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Adam.Step grad==params!=M did not panic")
+			}
+		}()
+		_ = stateAdam.Step(stateGrad, stateParams)
+	}()
+	if stateAdam.T != 0 {
+		t.Errorf("Adam.Step mismatch T = %d, want unchanged 0", stateAdam.T)
+	}
+	for i := range stateAdam.M {
+		if stateAdam.M[i] != 0 || stateAdam.V[i] != 0 {
+			t.Errorf("Adam.Step mismatch state[%d] = (%v, %v), want zeros", i, stateAdam.M[i], stateAdam.V[i])
+		}
+	}
+	stateSGD := NewSGD(0.1, 0.9, 2)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("SGD.Step grad==params!=Velocity did not panic")
+			}
+		}()
+		_ = stateSGD.Step(stateGrad, stateParams)
+	}()
+	for i, v := range stateSGD.Velocity {
+		if v != 0 {
+			t.Errorf("SGD.Step mismatch Velocity[%d] = %v, want unchanged 0", i, v)
+		}
+	}
+
+	// A negative stored T panics before incrementing (bc would be 0 or
+	// negative, yielding NaN params instead of a panic).
+	negTAdam := NewAdam(0.1, 3)
+	negTAdam.T = -1
+	negParams := []float64{1, 2, 3}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Adam.Step with T=-1 did not panic")
+			}
+		}()
+		_ = negTAdam.Step([]float64{0.1, 0.2, 0.3}, negParams)
+	}()
+	if negTAdam.T != -1 {
+		t.Errorf("Adam.Step T=-1 case T = %d, want unchanged -1", negTAdam.T)
+	}
+	for i, want := range []float64{1, 2, 3} {
+		if negParams[i] != want {
+			t.Errorf("Adam.Step T=-1 params[%d] = %v, want unchanged %v", i, negParams[i], want)
+		}
+	}
+
+	// Step with grad==params==M!=V panics before any mutation.
+	vAdam := &Adam{LearningRate: 0.1, Beta1: 0.9, Beta2: 0.999, Epsilon: 1e-8, M: make([]float64, 3), V: make([]float64, 2)}
+	vParams := []float64{1, 2, 3}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Adam.Step grad==params==M!=V did not panic")
+			}
+		}()
+		_ = vAdam.Step([]float64{0.1, 0.2, 0.3}, vParams)
+	}()
+	if vAdam.T != 0 {
+		t.Errorf("Adam.Step M!=V case T = %d, want unchanged 0", vAdam.T)
+	}
+	for i := range vAdam.M {
+		if vAdam.M[i] != 0 {
+			t.Errorf("Adam.Step M!=V case M[%d] = %v, want unchanged 0", i, vAdam.M[i])
+		}
+	}
+	for i, want := range []float64{1, 2, 3} {
+		if vParams[i] != want {
+			t.Errorf("Adam.Step M!=V case params[%d] = %v, want unchanged %v", i, vParams[i], want)
+		}
+	}
+
+	// Reset with mismatched M/V panics before zeroing anything.
+	resetBad := &Adam{LearningRate: 0.1, Beta1: 0.9, Beta2: 0.999, Epsilon: 1e-8, M: []float64{7, 8, 9}, V: make([]float64, 2), T: 5}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Adam.Reset with mismatched M/V did not panic")
+			}
+		}()
+		resetBad.Reset()
+	}()
+	if resetBad.T != 5 || resetBad.M[0] != 7 || resetBad.M[2] != 9 {
+		t.Errorf("Adam.Reset mismatch state = (T=%d, M=%v), want unchanged (5, [7 8 9])", resetBad.T, resetBad.M)
+	}
+
+	mustPanicAdam("NewAdamWithConfig beta1<0", func() { _ = NewAdamWithConfig(0.1, -0.5, 0.999, 1e-8, 3) })
+
+	// Happy-path custom hyperparameters are stored verbatim and drive the
+	// update: swapping Beta1/Beta2 assignments changes the second step.
+	custom := NewAdamWithConfig(0.1, 0.8, 0.95, 1e-6, 3)
+	if custom.LearningRate != 0.1 || custom.Beta1 != 0.8 || custom.Beta2 != 0.95 || custom.Epsilon != 1e-6 {
+		t.Errorf("custom config = lr %v beta1 %v beta2 %v eps %v, want 0.1/0.8/0.95/1e-6", custom.LearningRate, custom.Beta1, custom.Beta2, custom.Epsilon)
+	}
+	customParams := custom.Step([]float64{0.1, 0.2, 0.3}, []float64{1, 2, 3})
+	for i, want := range []float64{0.90000099999000005, 1.9000004999975, 2.9000003333322222} {
+		if !approxEqual(customParams[i], want, 1e-9) {
+			t.Errorf("custom step1 param %d = %v, want %v", i, customParams[i], want)
+		}
+	}
+	customParams = custom.Step([]float64{0.3, 0.2, 0.1}, customParams)
+	for i, want := range []float64{0.80654333325550431, 1.800000999995, 2.8146470819646865} {
+		if !approxEqual(customParams[i], want, 1e-9) {
+			t.Errorf("custom step2 param %d = %v, want %v", i, customParams[i], want)
+		}
+	}
+
+	// SGD momentum accumulates into the velocity across steps, and Reset
+	// restores fresh-step behavior.
+	sgd := NewSGD(0.1, 0.9, 3)
+	sgdParams := sgd.Step([]float64{1, 2, 3}, []float64{1, 2, 3})
+	for i, want := range []float64{0.9, 1.8, 2.7} {
+		if !approxEqual(sgdParams[i], want, 1e-12) {
+			t.Errorf("SGD step1 param %d = %v, want %v", i, sgdParams[i], want)
+		}
+	}
+	sgdParams = sgd.Step([]float64{0.3, 0.2, 0.1}, sgdParams)
+	for i, want := range []float64{0.78, 1.6, 2.42} {
+		if !approxEqual(sgdParams[i], want, 1e-12) {
+			t.Errorf("SGD step2 param %d = %v, want %v", i, sgdParams[i], want)
+		}
+	}
+	for i, want := range []float64{1.2, 2, 2.8} {
+		if !approxEqual(sgd.Velocity[i], want, 1e-12) {
+			t.Errorf("SGD velocity[%d] = %v, want %v", i, sgd.Velocity[i], want)
+		}
+	}
+	sgd.Reset()
+	for i, v := range sgd.Velocity {
+		if v != 0 {
+			t.Errorf("SGD.Reset velocity[%d] = %v, want 0", i, v)
+		}
+	}
+	sgdParams = sgd.Step([]float64{1, 2, 3}, []float64{1, 2, 3})
+	for i, want := range []float64{0.9, 1.8, 2.7} {
+		if !approxEqual(sgdParams[i], want, 1e-12) {
+			t.Errorf("SGD after Reset step param %d = %v, want fresh-step %v", i, sgdParams[i], want)
+		}
+	}
+
+	// Adam.Reset restores fresh-step behavior.
+	resetAdam := NewAdam(0.1, 3)
+	resetParams := resetAdam.Step([]float64{0.1, 0.2, 0.3}, []float64{1, 2, 3})
+	resetAdam.Step([]float64{0.3, 0.2, 0.1}, resetParams)
+	resetAdam.Reset()
+	if resetAdam.T != 0 {
+		t.Errorf("Adam.Reset T = %d, want 0", resetAdam.T)
+	}
+	for i := range resetAdam.M {
+		if resetAdam.M[i] != 0 || resetAdam.V[i] != 0 {
+			t.Errorf("Adam.Reset state[%d] = (%v, %v), want zeros", i, resetAdam.M[i], resetAdam.V[i])
+		}
+	}
+	freshStep := NewAdam(0.1, 3).Step([]float64{0.1, 0.2, 0.3}, []float64{1, 2, 3})
+	resetStep := resetAdam.Step([]float64{0.1, 0.2, 0.3}, []float64{1, 2, 3})
+	for i := range freshStep {
+		if resetStep[i] != freshStep[i] {
+			t.Errorf("Adam after Reset step param %d = %v, want fresh-step %v", i, resetStep[i], freshStep[i])
+		}
+	}
+
+	// StepWithLR restores the stored learning rate even when Step panics.
+	restoreAdam := NewAdam(0.1, 3)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("StepWithLR with mismatched lengths did not panic")
+			}
+		}()
+		_ = restoreAdam.StepWithLR([]float64{0.1}, []float64{1, 2, 3}, 0.5)
+	}()
+	if restoreAdam.LearningRate != 0.1 {
+		t.Errorf("StepWithLR left LearningRate = %v after panic, want restored 0.1", restoreAdam.LearningRate)
+	}
+}
+
+func TestCosineAnnealingLR(t *testing.T) {
+	scheduler := NewCosineAnnealingLR(100, 0.1)
+
+	// The first Step() returns InitialLR (step 0), then advances.
+	if got := scheduler.Step(); !approxEqual(got, 0.1, 1e-12) {
+		t.Errorf("first Step() = %v, want InitialLR 0.1", got)
+	}
+
+	// Step() returns CurrentLR at the current step: at step 25 of 100 the
+	// cosine value is 0.05*(1+cos(pi/4)), not a linear decay.
+	quarter := NewCosineAnnealingLR(100, 0.1)
+	for i := 0; i < 25; i++ {
+		quarter.Step()
+	}
+	wantQuarter := 0.05 * (1 + math.Cos(math.Pi*0.25))
+	if got := quarter.Step(); !approxEqual(got, wantQuarter, 1e-12) {
+		t.Errorf("quarter-step Step() = %v, want %v", got, wantQuarter)
+	}
+
+	// Constructors reject unusable hyperparameters.
+	mustPanicCosine := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s: expected panic", name)
+			}
+		}()
+		fn()
+	}
+	mustPanicCosine("totalSteps=0", func() { _ = NewCosineAnnealingLR(0, 0.1) })
+	mustPanicCosine("totalSteps<0", func() { _ = NewCosineAnnealingLR(-3, 0.1) })
+	mustPanicCosine("InitialLR NaN", func() { _ = NewCosineAnnealingLR(10, math.NaN()) })
+	mustPanicCosine("InitialLR<0", func() { _ = NewCosineAnnealingLR(10, -0.1) })
+	mustPanicCosine("CurrentLR MinLR NaN stored", func() {
+		s := NewCosineAnnealingLR(10, 0.1)
+		s.MinLR = math.NaN()
+		_ = s.CurrentLR()
+	})
+	mustPanicCosine("CurrentLR TotalSteps=0 stored", func() {
+		s := &CosineAnnealingLR{InitialLR: 0.1}
+		_ = s.CurrentLR()
+	})
+	mustPanicCosine("CurrentLR CurrentStep<0 stored", func() {
+		s := &CosineAnnealingLR{InitialLR: 0.1, TotalSteps: 100, CurrentStep: -25}
+		_ = s.CurrentLR()
+	})
+	mustPanicCosine("CurrentLR MinLR>InitialLR stored", func() {
+		s := NewCosineAnnealingLR(10, 0.1)
+		s.MinLR = 0.2
+		_ = s.CurrentLR()
+	})
+	mustPanicCosine("CurrentLR InitialLR NaN stored", func() {
+		s := NewCosineAnnealingLR(10, 0.1)
+		s.InitialLR = math.NaN()
+		_ = s.CurrentLR()
+	})
+	mustPanicCosine("CurrentLR InitialLR +Inf stored", func() {
+		s := NewCosineAnnealingLR(10, 0.1)
+		s.InitialLR = math.Inf(1)
+		_ = s.CurrentLR()
+	})
+
+	// Zero is a valid InitialLR boundary: accepted and Step returns 0.
+	zeroSched := NewCosineAnnealingLR(10, 0)
+	if got := zeroSched.Step(); got != 0 {
+		t.Errorf("zero InitialLR Step0 = %v, want 0", got)
+	}
+
+	// Past the end the LR stays at MinLR instead of following the cosine
+	// back up.
+	end := NewCosineAnnealingLR(2, 0.1)
+	end.Step()
+	end.Step()
+	if got := end.Step(); got != 0 {
+		t.Errorf("past-end Step() = %v, want MinLR 0", got)
+	}
+	if got := end.CurrentLR(); got != 0 {
+		t.Errorf("past-end CurrentLR() = %v, want MinLR 0", got)
+	}
+
+	// A huge finite InitialLR returns itself at step 0 instead of
+	// overflowing the cosine coefficient product to +Inf.
+	hugeSched := NewCosineAnnealingLR(100, 1.7e308)
+	if got := hugeSched.Step(); got != 1.7e308 {
+		t.Errorf("huge InitialLR Step0 = %v, want 1.7e308 finite", got)
+	}
+
+	// Initial LR should be close to initial
+	lr := scheduler.CurrentLR()
+	if !approxEqual(lr, 0.1, 0.01) {
+		t.Errorf("Initial LR should be ~0.1, got %f", lr)
+	}
+
+	// Step through half the schedule
+	for i := 0; i < 50; i++ {
+		scheduler.Step()
+	}
+
+	// At halfway, LR should be around 0.05
+	lr = scheduler.CurrentLR()
+	if !approxEqual(lr, 0.05, 0.01) {
+		t.Errorf("Halfway LR should be ~0.05, got %f", lr)
+	}
+
+	// Step to the end
+	for i := 0; i < 50; i++ {
+		scheduler.Step()
+	}
+
+	// At end, LR should be close to 0
+	lr = scheduler.CurrentLR()
+	if lr > 0.01 {
+		t.Errorf("Final LR should be close to 0, got %f", lr)
+	}
+
+	// A non-zero MinLR floors the curve: step 0 is InitialLR, the midpoint
+	// is MinLR plus half the range, and past-end returns MinLR.
+	minSched := NewCosineAnnealingLR(100, 0.1)
+	minSched.MinLR = 0.02
+	if got := minSched.Step(); !approxEqual(got, 0.1, 1e-12) {
+		t.Errorf("MinLR Step0 = %v, want InitialLR 0.1", got)
+	}
+	for i := 0; i < 49; i++ {
+		minSched.Step()
+	}
+	if got := minSched.CurrentLR(); !approxEqual(got, 0.06, 1e-12) {
+		t.Errorf("MinLR midpoint CurrentLR = %v, want 0.06", got)
+	}
+	for i := 0; i < 50; i++ {
+		minSched.Step()
+	}
+	if got := minSched.CurrentLR(); got != 0.02 {
+		t.Errorf("MinLR past-end CurrentLR = %v, want MinLR 0.02", got)
+	}
+	if got := minSched.Step(); got != 0.02 {
+		t.Errorf("MinLR past-end Step = %v, want MinLR 0.02", got)
+	}
+
+	// Reset returns the scheduler to step 0 (InitialLR again).
+	resetSched := NewCosineAnnealingLR(100, 0.1)
+	resetSched.Step()
+	resetSched.Step()
+	resetSched.Step()
+	resetSched.Reset()
+	if resetSched.CurrentStep != 0 {
+		t.Errorf("Reset CurrentStep = %d, want 0", resetSched.CurrentStep)
+	}
+	if got := resetSched.Step(); !approxEqual(got, 0.1, 1e-12) {
+		t.Errorf("Step after Reset = %v, want InitialLR 0.1", got)
+	}
+}
+
 func TestNumericalGradient(t *testing.T) {
 	// Simple quadratic function: f(x) = x[0]^2 + x[1]^2
 	// Gradient: [2*x[0], 2*x[1]]
@@ -582,6 +1059,135 @@ func TestInitializationUsesDefaultDecay(t *testing.T) {
 	}
 }
 
+func TestTrainFreezesShortTermWeights(t *testing.T) {
+	items := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 2, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+	}
+
+	config := DefaultTrainingConfig()
+	config.NumEpochs = 1
+	config.BatchSize = 2
+	config.EnableShortTerm = false
+
+	result, err := Train(items, config)
+	if err != nil {
+		t.Fatalf("Train: %v", err)
+	}
+	for _, index := range []int{17, 18, 19} {
+		if result.Parameters[index] != 0 {
+			t.Errorf("W[%d] = %v, want 0 when short-term is frozen", index, result.Parameters[index])
+		}
+	}
+
+	// With short-term enabled and same-day reviews, W[17:20] must train
+	// away from their defaults (the freeze branch must not fire).
+	sameDayItems := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 0}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 2, DeltaT: 0}, {Rating: 3, DeltaT: 3}}}, Weight: 1},
+	}
+	enabledConfig := DefaultTrainingConfig()
+	enabledConfig.NumEpochs = 2
+	enabledConfig.BatchSize = 2
+	enabledConfig.EnableShortTerm = true
+	enabledResult, err := Train(sameDayItems, enabledConfig)
+	if err != nil {
+		t.Fatalf("Train enabled: %v", err)
+	}
+	for _, index := range []int{17, 18, 19} {
+		if enabledResult.Parameters[index] == defaultParameters[index] {
+			t.Errorf("W[%d] = %v, want moved from default %v when short-term is enabled", index, enabledResult.Parameters[index], defaultParameters[index])
+		}
+	}
+
+	// With FreezeInitialStability set, W[0:4] stay exactly at their
+	// (ordered, in-bounds) defaults across epochs.
+	freezeConfig := DefaultTrainingConfig()
+	freezeConfig.NumEpochs = 2
+	freezeConfig.BatchSize = 2
+	freezeConfig.FreezeInitialStability = true
+	freezeResult, err := Train(items, freezeConfig)
+	if err != nil {
+		t.Fatalf("Train freeze-initial: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		if freezeResult.Parameters[i] != defaultParameters[i] {
+			t.Errorf("W[%d] = %v, want frozen default %v", i, freezeResult.Parameters[i], defaultParameters[i])
+		}
+	}
+
+	// Disabled short-term with a post-init same-day lapse: the lapse must
+	// take the long-term path (runtime params must respect the flag), so
+	// W[17:20] stay zero and the result differs from the enabled path.
+	lapseItems := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 0}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 0}, {Rating: 4, DeltaT: 3}}}, Weight: 1},
+	}
+	lapseConfig := DefaultTrainingConfig()
+	lapseConfig.NumEpochs = 2
+	lapseConfig.BatchSize = 2
+	lapseConfig.EnableShortTerm = false
+	disabledResult, err := Train(lapseItems, lapseConfig)
+	if err != nil {
+		t.Fatalf("Train disabled same-day lapse: %v", err)
+	}
+	for _, index := range []int{17, 18, 19} {
+		if disabledResult.Parameters[index] != 0 {
+			t.Errorf("disabled same-day lapse W[%d] = %v, want 0", index, disabledResult.Parameters[index])
+		}
+	}
+	lapseConfig.EnableShortTerm = true
+	enabledLapseResult, err := Train(lapseItems, lapseConfig)
+	if err != nil {
+		t.Fatalf("Train enabled same-day lapse: %v", err)
+	}
+	differ := false
+	for i := range disabledResult.Parameters {
+		if disabledResult.Parameters[i] != enabledLapseResult.Parameters[i] {
+			differ = true
+			break
+		}
+	}
+	if !differ {
+		t.Error("disabled and enabled same-day lapse results identical, want paths to differ (runtime params must respect EnableShortTerm)")
+	}
+	if disabledResult.BestLoss == enabledLapseResult.BestLoss {
+		t.Errorf("disabled and enabled same-day lapse BestLoss identical (%v), want different losses", disabledResult.BestLoss)
+	}
+	if !approxEqual(disabledResult.BestLoss, 0.65203304337361123, 1e-12) {
+		t.Errorf("disabled same-day lapse BestLoss = %.17g, want pinned 0.65203304337361123 (long-term path)", disabledResult.BestLoss)
+	}
+	for i, want := range map[int]float64{2: 2.346499994977675, 11: 1.523499997804081, 12: 0.021400001972267095, 20: 0.11420000022103376} {
+		if !approxEqual(disabledResult.Parameters[i], want, 1e-12) {
+			t.Errorf("disabled same-day lapse W[%d] = %.17g, want pinned %.17g (long-term path)", i, disabledResult.Parameters[i], want)
+		}
+	}
+
+	// clipParametersInPlace inside train must use config.NumRelearningSteps
+	// (not hardcoded 1) and config.EnableShortTerm (not hardcoded false):
+	// with steps=2 the W17/W18 ceiling binds at 0.60045934919383137 (the
+	// steps=1 ceiling is 2.0), and W19 is floored at 0.01 only because
+	// short-term is enabled.
+	clipConfig := DefaultTrainingConfig()
+	clipConfig.NumEpochs = 2
+	clipConfig.BatchSize = 2
+	clipConfig.LearningRate = 2
+	clipConfig.EnableShortTerm = true
+	clipConfig.NumRelearningSteps = 2
+	clipResult, err := Train(sameDayItems, clipConfig)
+	if err != nil {
+		t.Fatalf("Train clip steps=2: %v", err)
+	}
+	for _, index := range []int{17, 18} {
+		if !approxEqual(clipResult.Parameters[index], 0.60045934919383137, 1e-12) {
+			t.Errorf("steps=2 W[%d] = %.17g, want ceiling 0.60045934919383137", index, clipResult.Parameters[index])
+		}
+	}
+	if !approxEqual(clipResult.Parameters[19], 0.01, 1e-12) {
+		t.Errorf("steps=2 enabled W19 = %.17g, want floor 0.01", clipResult.Parameters[19])
+	}
+}
+
 func TestRecencyWeightedItemsTieBreak(t *testing.T) {
 	// 16 tied items (above the pdqsort insertion-sort threshold): within the
 	// tie, earlier original indices must receive lower weights.
@@ -845,6 +1451,545 @@ func generateSyntheticData(numCards int) []FSRSItem {
 	return items
 }
 
+func TestTrainImprovesOverDefault(t *testing.T) {
+	items := generateSyntheticData(1000)
+	weightedItems := RecencyWeightedItems(items)
+
+	config := DefaultTrainingConfig()
+	config.NumEpochs = 3
+	config.BatchSize = 64
+
+	result, err := Train(weightedItems, config)
+	if err != nil {
+		t.Fatalf("Train: %v", err)
+	}
+
+	initW := defaultParameters[:]
+	defaultLoss := ComputeTotalLoss(NewDefaultModel(), weightedItems, initW, config.Gamma, len(weightedItems))
+	trainedLoss := ComputeTotalLoss(NewModelFromSlice(result.Parameters), weightedItems, initW, config.Gamma, len(weightedItems))
+	t.Logf("default total loss = %v, trained total loss = %v", defaultLoss, trainedLoss)
+
+	if !(trainedLoss < defaultLoss) {
+		t.Errorf("trained loss %v is not lower than default loss %v", trainedLoss, defaultLoss)
+	}
+
+	if result.Epochs != 3 {
+		t.Errorf("Epochs = %d, want configured 3", result.Epochs)
+	}
+	if math.IsNaN(result.FinalLoss) || math.IsInf(result.FinalLoss, 0) {
+		t.Errorf("FinalLoss = %v, want finite", result.FinalLoss)
+	}
+	if math.IsNaN(result.BestLoss) || math.IsInf(result.BestLoss, 0) {
+		t.Errorf("BestLoss = %v, want finite", result.BestLoss)
+	}
+	if result.BestLoss > result.FinalLoss {
+		t.Errorf("BestLoss %v > FinalLoss %v, want best <= final", result.BestLoss, result.FinalLoss)
+	}
+
+	// Exact pins: deleting the per-epoch mean or the L2 accumulation
+	// rescales these values and fails here.
+	if !approxEqual(result.BestLoss, 10.117650274392178, 1e-9) {
+		t.Errorf("BestLoss = %.17g, want pinned 10.117650274392178", result.BestLoss)
+	}
+	if !approxEqual(result.FinalLoss, 10.117650274392178, 1e-9) {
+		t.Errorf("FinalLoss = %.17g, want pinned 10.117650274392178", result.FinalLoss)
+	}
+
+	// Contradictory prefixes at lr=2 make the best epoch non-final:
+	// always updating bestParams would report the final epoch instead.
+	contraItems := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 30}, {Rating: 4, DeltaT: 30}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 30}, {Rating: 1, DeltaT: 30}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 30}, {Rating: 4, DeltaT: 30}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 30}, {Rating: 1, DeltaT: 30}}}, Weight: 1},
+	}
+	contraConfig := DefaultTrainingConfig()
+	contraConfig.NumEpochs = 6
+	contraConfig.BatchSize = 1
+	contraConfig.LearningRate = 2
+	contraResult, err := Train(contraItems, contraConfig)
+	if err != nil {
+		t.Fatalf("Train contradictory: %v", err)
+	}
+	if !approxEqual(contraResult.BestLoss, 1.2981329821918219, 1e-9) {
+		t.Errorf("contradictory BestLoss = %.17g, want pinned 1.2981329821918219 (best epoch, not final)", contraResult.BestLoss)
+	}
+	if !approxEqual(contraResult.FinalLoss, 1.3621915038216501, 1e-9) {
+		t.Errorf("contradictory FinalLoss = %.17g, want pinned 1.3621915038216501", contraResult.FinalLoss)
+	}
+	if contraResult.BestLoss >= contraResult.FinalLoss {
+		t.Errorf("contradictory BestLoss %v >= FinalLoss %v, want best epoch before final", contraResult.BestLoss, contraResult.FinalLoss)
+	}
+	// The returned parameters are the best-epoch snapshot (a copy), not
+	// the final epoch's: unconditional bestParams assignment or aliasing
+	// model.W would report different (final-epoch) values here.
+	wantContraParams := []float64{0.21199999999999999, 1.2930999999999999, 1.2930999999999999, 8.2956000000000003, 6.7964898462884884, 0.51421415289864514, 3.0194000000000001, 0.001, 1.469553713723585, 0.15492248079306478, 0.5015509682663879, 1.4835, 0.061400000000000003, 0.26290000000000002, 1.6483000000000001, 0.60140000000000005, 1.8729, 0.54249999999999998, 0.091200000000000003, 0.065799999999999997, 0.10000000000000001}
+	if len(contraResult.Parameters) != len(wantContraParams) {
+		t.Fatalf("contradictory params length = %d, want %d", len(contraResult.Parameters), len(wantContraParams))
+	}
+	for i, want := range wantContraParams {
+		if !approxEqual(contraResult.Parameters[i], want, 1e-9) {
+			t.Errorf("contradictory W[%d] = %.17g, want best-epoch pinned %.17g", i, contraResult.Parameters[i], want)
+		}
+	}
+}
+
+func TestTrainBasic(t *testing.T) {
+	// Generate synthetic data
+	items := generateSyntheticData(50)
+
+	// Weight items
+	weightedItems := RecencyWeightedItems(items)
+
+	// Use quick training config
+	config := DefaultTrainingConfig()
+	config.NumEpochs = 1
+	config.BatchSize = 64
+
+	result, err := Train(weightedItems, config)
+	if err != nil {
+		t.Fatalf("Training failed: %v", err)
+	}
+
+	// Check result is valid
+	if result == nil {
+		t.Fatal("Training result is nil")
+	}
+
+	if len(result.Parameters) != NumParams {
+		t.Errorf("Expected %d parameters, got %d", NumParams, len(result.Parameters))
+	}
+
+	// Check parameters are valid
+	for i, p := range result.Parameters {
+		if math.IsNaN(p) {
+			t.Errorf("Parameter %d is NaN", i)
+		}
+		if math.IsInf(p, 0) {
+			t.Errorf("Parameter %d is Inf", i)
+		}
+	}
+
+	// Loss should be positive
+	if result.BestLoss <= 0 {
+		t.Errorf("Best loss should be > 0, got %f", result.BestLoss)
+	}
+	if math.IsNaN(result.BestLoss) || math.IsInf(result.BestLoss, 0) {
+		t.Errorf("BestLoss = %v, want finite", result.BestLoss)
+	}
+
+	// Training must actually move parameters and improve the loss.
+	moved := false
+	for i := range result.Parameters {
+		if result.Parameters[i] != defaultParameters[i] {
+			moved = true
+			break
+		}
+	}
+	if !moved {
+		t.Error("parameters unchanged from defaults after training")
+	}
+	initW := defaultParameters[:]
+	defaultLoss := ComputeTotalLoss(NewDefaultModel(), weightedItems, initW, config.Gamma, len(weightedItems))
+	trainedLoss := ComputeTotalLoss(NewModelFromSlice(result.Parameters), weightedItems, initW, config.Gamma, len(weightedItems))
+	if !(trainedLoss < defaultLoss) {
+		t.Errorf("trained loss %v is not lower than default loss %v", trainedLoss, defaultLoss)
+	}
+
+	// TrainWithProgress reports one state per batch with exact counters.
+	progressConfig := DefaultTrainingConfig()
+	progressConfig.NumEpochs = 2
+	progressConfig.BatchSize = 1
+	var states []ProgressState
+	progressItems := weightedItems[:2]
+	if _, err := TrainWithProgress(progressItems, progressConfig, func(state ProgressState) {
+		states = append(states, state)
+	}); err != nil {
+		t.Fatalf("TrainWithProgress: %v", err)
+	}
+	wantStates := []ProgressState{
+		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 1, ItemsTotal: 2},
+		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 2},
+		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 1, ItemsTotal: 2},
+		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 2},
+	}
+	if len(states) != len(wantStates) {
+		t.Fatalf("progress states = %v, want %v", states, wantStates)
+	}
+	for i := range wantStates {
+		if states[i] != wantStates[i] {
+			t.Errorf("progress state %d = %+v, want %+v", i, states[i], wantStates[i])
+		}
+	}
+
+	// With BatchSize > 1 the per-batch counter advances by the batch size,
+	// reaching ItemsTotal at each epoch end.
+	wideConfig := DefaultTrainingConfig()
+	wideConfig.NumEpochs = 2
+	wideConfig.BatchSize = 2
+	states = nil
+	if _, err := TrainWithProgress(progressItems, wideConfig, func(state ProgressState) {
+		states = append(states, state)
+	}); err != nil {
+		t.Fatalf("TrainWithProgress wide batch: %v", err)
+	}
+	wantWide := []ProgressState{
+		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 2},
+		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 2},
+	}
+	if len(states) != len(wantWide) {
+		t.Fatalf("wide-batch progress states = %v, want %v", states, wantWide)
+	}
+	for i := range wantWide {
+		if states[i] != wantWide[i] {
+			t.Errorf("wide-batch progress state %d = %+v, want %+v", i, states[i], wantWide[i])
+		}
+	}
+
+	// Partial final batch: ItemsProcessed advances by the actual batch
+	// length (2, then 1), not by config.BatchSize (which would give 2, 4).
+	partialConfig := DefaultTrainingConfig()
+	partialConfig.NumEpochs = 2
+	partialConfig.BatchSize = 2
+	states = nil
+	if _, err := TrainWithProgress(weightedItems[:3], partialConfig, func(state ProgressState) {
+		states = append(states, state)
+	}); err != nil {
+		t.Fatalf("TrainWithProgress partial batch: %v", err)
+	}
+	wantPartial := []ProgressState{
+		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 3},
+		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 3, ItemsTotal: 3},
+		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 3},
+		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 3, ItemsTotal: 3},
+	}
+	if len(states) != len(wantPartial) {
+		t.Fatalf("partial-batch progress states = %v, want %v", states, wantPartial)
+	}
+	for i := range wantPartial {
+		if states[i] != wantPartial[i] {
+			t.Errorf("partial-batch progress state %d = %+v, want %+v", i, states[i], wantPartial[i])
+		}
+	}
+
+	// Exact oracle for a small deterministic run (4 items, lr 0.04,
+	// 3 epochs, batch 1): pins the epoch-loss mean, per-epoch shuffle
+	// seed, and annealed-lr trajectory — constant-lr, constant-seed, or
+	// rescaled-loss mutants all move these values.
+	oracleItems := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 2, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 4, DeltaT: 0}, {Rating: 4, DeltaT: 2}, {Rating: 3, DeltaT: 7}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 1, DeltaT: 0}, {Rating: 3, DeltaT: 4}, {Rating: 3, DeltaT: 9}}}, Weight: 1},
+	}
+	oracleConfig := DefaultTrainingConfig()
+	oracleConfig.NumEpochs = 3
+	oracleConfig.BatchSize = 1
+	oracleConfig.LearningRate = 0.04
+	oracleResult, err := Train(oracleItems, oracleConfig)
+	if err != nil {
+		t.Fatalf("Train oracle: %v", err)
+	}
+	if !approxEqual(oracleResult.BestLoss, 0.096232622033768422, 1e-12) {
+		t.Errorf("oracle BestLoss = %.17g, want pinned 0.096232622033768422", oracleResult.BestLoss)
+	}
+	if !approxEqual(oracleResult.FinalLoss, 0.096232622033768422, 1e-12) {
+		t.Errorf("oracle FinalLoss = %.17g, want pinned 0.096232622033768422", oracleResult.FinalLoss)
+	}
+	wantOracleParams := []float64{0.2899899049548891, 1.4068014141718628, 2.4120847957335783, 8.427672701842564, 6.405403824663565, 0.8407215919531521, 3.0194, 0.001, 1.8994285156047557, 0.17463251482648434, 0.827062258661034, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8623309826453625, 0.5425, 0.0912, 0.0658, 0.1597690640098509}
+	if len(oracleResult.Parameters) != len(wantOracleParams) {
+		t.Fatalf("oracle params length = %d, want %d", len(oracleResult.Parameters), len(wantOracleParams))
+	}
+	for i, want := range wantOracleParams {
+		if !approxEqual(oracleResult.Parameters[i], want, 1e-12) {
+			t.Errorf("oracle param W[%d] = %.17g, want pinned %.17g", i, oracleResult.Parameters[i], want)
+		}
+	}
+
+	// Same oracle with BatchSize=2 (2 batches vs 4 items): the epoch-loss
+	// divisor is len(batches), not totalSize — the BatchSize=1 case above
+	// cannot distinguish them.
+	wideOracleConfig := DefaultTrainingConfig()
+	wideOracleConfig.NumEpochs = 3
+	wideOracleConfig.BatchSize = 2
+	wideOracleConfig.LearningRate = 0.04
+	wideOracleResult, err := Train(oracleItems, wideOracleConfig)
+	if err != nil {
+		t.Fatalf("Train wide oracle: %v", err)
+	}
+	if !approxEqual(wideOracleResult.BestLoss, 0.19568944363131924, 1e-12) {
+		t.Errorf("wide oracle BestLoss = %.17g, want pinned 0.19568944363131924", wideOracleResult.BestLoss)
+	}
+	if !approxEqual(wideOracleResult.FinalLoss, 0.19568944363131924, 1e-12) {
+		t.Errorf("wide oracle FinalLoss = %.17g, want pinned 0.19568944363131924", wideOracleResult.FinalLoss)
+	}
+}
+
+func TestTrainWithInitialStability(t *testing.T) {
+	items := generateSyntheticData(50)
+	weightedItems := RecencyWeightedItems(items)
+
+	initialS0 := [4]float64{0.5, 1.0, 2.0, 5.0}
+
+	config := DefaultTrainingConfig()
+	config.NumEpochs = 1
+	config.BatchSize = 64
+
+	result, err := TrainWithInitialStability(weightedItems, initialS0, config)
+	if err != nil {
+		t.Fatalf("Training failed: %v", err)
+	}
+
+	if result == nil {
+		t.Fatal("Training result is nil")
+	}
+
+	// Parameters should have been updated from initial
+	if len(result.Parameters) != NumParams {
+		t.Errorf("Expected %d parameters, got %d", NumParams, len(result.Parameters))
+	}
+
+	// A tiny-learning-rate run keeps W[0:4] at the supplied initialS0.
+	tinyConfig := config
+	tinyConfig.LearningRate = 1e-9
+	tinyResult, err := TrainWithInitialStability(weightedItems, initialS0, tinyConfig)
+	if err != nil {
+		t.Fatalf("TrainWithInitialStability tiny LR: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(tinyResult.Parameters[i], initialS0[i], 1e-6) {
+			t.Errorf("W[%d] = %v, want near initialS0 %v", i, tinyResult.Parameters[i], initialS0[i])
+		}
+	}
+
+	// A non-finite initial stability is rejected.
+	if _, err := TrainWithInitialStability(weightedItems, [4]float64{0.5, math.NaN(), 2, 5}, config); err == nil {
+		t.Error("expected an error for NaN initial stability")
+	}
+
+	// Boundary-valid S0 at exactly [SMin, InitSMax] with equal neighbours
+	// is accepted (bounds are inclusive, ordering is non-decreasing).
+	if _, err := TrainWithInitialStability(weightedItems, [4]float64{SMin, SMin, InitSMax, InitSMax}, config); err != nil {
+		t.Errorf("boundary-valid initialS0 rejected: %v", err)
+	}
+
+	// Gamma-sensitive anchor: with gamma=1000 the L2 pull toward the
+	// supplied S0 (the initW anchor) measurably shapes W[0:4]; anchoring
+	// L2 at the defaults instead lands elsewhere.
+	gammaConfig := config
+	gammaConfig.Gamma = 1000
+	gammaResult, err := TrainWithInitialStability(weightedItems, initialS0, gammaConfig)
+	if err != nil {
+		t.Fatalf("TrainWithInitialStability gamma=1000: %v", err)
+	}
+	for i, want := range []float64{0.55339523002908109, 1.0533549196703367, 1.9465981785083515, 5.0533352123493618} {
+		if !approxEqual(gammaResult.Parameters[i], want, 1e-9) {
+			t.Errorf("gamma=1000 W[%d] = %.17g, want pinned %v (S0-anchored L2)", i, gammaResult.Parameters[i], want)
+		}
+	}
+
+	// Out-of-range or unordered initial stabilities are rejected: they
+	// would poison the L2 anchor and break the S0 ordering contract.
+	for name, s0 := range map[string][4]float64{
+		"below SMin":     {0, 1, 2, 5},
+		"above InitSMax": {0.5, 1, 2, 101},
+		"negative":       {0.5, 1, 2, -1},
+		"unordered":      {0.5, 2, 1, 5},
+	} {
+		if _, err := TrainWithInitialStability(weightedItems, s0, config); err == nil {
+			t.Errorf("%s: expected an error for initialS0 %v", name, s0)
+		}
+	}
+}
+
+func TestTrainRejectsInvalidRatings(t *testing.T) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("Train panicked on invalid input: %v", recovered)
+		}
+	}()
+
+	validItem := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}}}
+	expectTrainErr := func(name string, items []WeightedFSRSItem, config TrainingConfig) {
+		t.Helper()
+		if _, err := Train(items, config); err == nil {
+			t.Errorf("%s: expected an error, got nil", name)
+		}
+	}
+	withRating := func(rating uint32) []WeightedFSRSItem {
+		return []WeightedFSRSItem{{
+			Item: FSRSItem{Reviews: []FSRSReview{
+				{Rating: rating, DeltaT: 0},
+				{Rating: 3, DeltaT: 1},
+			}},
+			Weight: 1,
+		}}
+	}
+	expectTrainErr("rating 0", withRating(0), DefaultTrainingConfig())
+	expectTrainErr("rating 5", withRating(5), DefaultTrainingConfig())
+	expectTrainErr("empty reviews", []WeightedFSRSItem{{Item: FSRSItem{}, Weight: 1}}, DefaultTrainingConfig())
+
+	// Weights must be finite and non-negative.
+	for name, weight := range map[string]float64{"NaN weight": math.NaN(), "Inf weight": math.Inf(1), "negative weight": -1, "oversized weight": 1e308} {
+		expectTrainErr(name, []WeightedFSRSItem{{Item: validItem, Weight: weight}}, DefaultTrainingConfig())
+	}
+
+	// Invalid training configs are rejected instead of being defaulted.
+	badConfig := func(mutate func(*TrainingConfig)) TrainingConfig {
+		config := DefaultTrainingConfig()
+		mutate(&config)
+		return config
+	}
+	validItems := []WeightedFSRSItem{{Item: validItem, Weight: 1}}
+	expectTrainErr("LearningRate NaN", validItems, badConfig(func(c *TrainingConfig) { c.LearningRate = math.NaN() }))
+	expectTrainErr("LearningRate over cap", validItems, badConfig(func(c *TrainingConfig) { c.LearningRate = 1e308 }))
+	expectTrainErr("Gamma over cap", validItems, badConfig(func(c *TrainingConfig) { c.Gamma = 1e308 }))
+	expectTrainErr("Gamma negative", validItems, badConfig(func(c *TrainingConfig) { c.Gamma = -1 }))
+	expectTrainErr("NumEpochs negative", validItems, badConfig(func(c *TrainingConfig) { c.NumEpochs = -1 }))
+	expectTrainErr("NumEpochs over cap", validItems, badConfig(func(c *TrainingConfig) { c.NumEpochs = 1001 }))
+	expectTrainErr("BatchSize negative", validItems, badConfig(func(c *TrainingConfig) { c.BatchSize = -1 }))
+	expectTrainErr("MaxSeqLen over cap", validItems, badConfig(func(c *TrainingConfig) { c.MaxSeqLen = 1025 }))
+	expectTrainErr("NumRelearningSteps over cap", validItems, badConfig(func(c *TrainingConfig) { c.NumRelearningSteps = 1025 }))
+	expectTrainErr("BatchSize over cap", validItems, badConfig(func(c *TrainingConfig) { c.BatchSize = 1000001 }))
+	expectTrainErr("MaxSeqLen negative", validItems, badConfig(func(c *TrainingConfig) { c.MaxSeqLen = -1 }))
+	expectTrainErr("NumRelearningSteps negative", validItems, badConfig(func(c *TrainingConfig) { c.NumRelearningSteps = -1 }))
+	expectTrainErr("Gamma NaN", validItems, badConfig(func(c *TrainingConfig) { c.Gamma = math.NaN() }))
+	expectTrainErr("LearningRate<0", validItems, badConfig(func(c *TrainingConfig) { c.LearningRate = -1 }))
+
+	// Exact caps are accepted (the bounds are inclusive): raising a cap
+	// or flipping > to >= would reject one of these.
+	expectTrainOK := func(name string, items []WeightedFSRSItem, config TrainingConfig) {
+		t.Helper()
+		if _, err := Train(items, config); err != nil {
+			t.Errorf("%s: at-cap value rejected: %v", name, err)
+		}
+	}
+	expectTrainOK("weight at cap", []WeightedFSRSItem{{Item: validItem, Weight: 1_000_000}}, badConfig(func(c *TrainingConfig) { c.NumEpochs = 1 }))
+	expectTrainOK("LearningRate at cap", validItems, badConfig(func(c *TrainingConfig) {
+		c.NumEpochs = 1
+		c.LearningRate = 1_000_000
+	}))
+	expectTrainOK("Gamma at cap", validItems, badConfig(func(c *TrainingConfig) {
+		c.NumEpochs = 1
+		c.Gamma = 1_000_000
+	}))
+	expectTrainOK("BatchSize at cap", validItems, badConfig(func(c *TrainingConfig) {
+		c.NumEpochs = 1
+		c.BatchSize = 1_000_000
+	}))
+	expectTrainOK("NumEpochs at cap", validItems, badConfig(func(c *TrainingConfig) { c.NumEpochs = 1000 }))
+	expectTrainOK("MaxSeqLen at cap", validItems, badConfig(func(c *TrainingConfig) {
+		c.NumEpochs = 1
+		c.MaxSeqLen = 1024
+	}))
+	expectTrainOK("NumRelearningSteps at cap", validItems, badConfig(func(c *TrainingConfig) {
+		c.NumEpochs = 1
+		c.NumRelearningSteps = 1024
+	}))
+	// Just above the float caps is rejected (a raised cap would pass).
+	expectTrainErr("weight just over cap", []WeightedFSRSItem{{Item: validItem, Weight: 1_000_001}}, badConfig(func(c *TrainingConfig) { c.NumEpochs = 1 }))
+	expectTrainErr("LearningRate just over cap", validItems, badConfig(func(c *TrainingConfig) {
+		c.NumEpochs = 1
+		c.LearningRate = 1_000_001
+	}))
+	expectTrainErr("Gamma just over cap", validItems, badConfig(func(c *TrainingConfig) {
+		c.NumEpochs = 1
+		c.Gamma = 1_000_001
+	}))
+
+	// An invalid rating beyond the first review is rejected (the loop
+	// must reach every review) through Train.
+	badSecond := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 9, DeltaT: 1}}}
+	expectTrainErr("rating 9 at index 1", []WeightedFSRSItem{{Item: badSecond, Weight: 1}}, DefaultTrainingConfig())
+}
+
+func TestTrainRejectsEmptyAndFilteredInput(t *testing.T) {
+	if _, err := Train(nil, DefaultTrainingConfig()); err == nil {
+		t.Fatal("expected an error for an empty training set")
+	}
+
+	items := []WeightedFSRSItem{{
+		Item: FSRSItem{Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0},
+			{Rating: 3, DeltaT: 1},
+			{Rating: 3, DeltaT: 2},
+		}},
+		Weight: 1,
+	}}
+	config := DefaultTrainingConfig()
+	config.MaxSeqLen = 2
+	if _, err := Train(items, config); err == nil {
+		t.Fatal("expected an error when every item is filtered by MaxSeqLen")
+	}
+
+	// Items with fewer than two reviews cannot be scored and are rejected.
+	if _, err := Train([]WeightedFSRSItem{{Item: FSRSItem{}, Weight: 1}}, DefaultTrainingConfig()); err == nil {
+		t.Fatal("expected an error for an item with no reviews")
+	}
+	single := []WeightedFSRSItem{{
+		Item:   FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}}},
+		Weight: 1,
+	}}
+	if _, err := Train(single, DefaultTrainingConfig()); err == nil {
+		t.Fatal("expected an error for a single-review item")
+	}
+
+	// An item with exactly MaxSeqLen reviews is retained (boundary), so
+	// training succeeds and moves parameters.
+	exactItems := []WeightedFSRSItem{{
+		Item:   FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 2}}},
+		Weight: 1,
+	}}
+	exactConfig := DefaultTrainingConfig()
+	exactConfig.MaxSeqLen = 2
+	exactConfig.NumEpochs = 2
+	exactResult, err := Train(exactItems, exactConfig)
+	if err != nil {
+		t.Fatalf("Train len==MaxSeqLen: %v", err)
+	}
+	movedExact := false
+	for i := range exactResult.Parameters {
+		if exactResult.Parameters[i] != defaultParameters[i] {
+			movedExact = true
+			break
+		}
+	}
+	if !movedExact {
+		t.Error("len==MaxSeqLen item was filtered out or never trained (parameters unchanged)")
+	}
+
+	// Mixed set: filtering removes only some items (2 of 4). totalSize
+	// must be the filtered count — computing it before FilterBySeqLen
+	// would corrupt L2 scaling, the LR schedule length, and
+	// ProgressState.ItemsTotal, all pinned here.
+	mixedItems := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 2}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 2, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 4, DeltaT: 0}, {Rating: 4, DeltaT: 2}, {Rating: 3, DeltaT: 7}, {Rating: 3, DeltaT: 9}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 1, DeltaT: 0}, {Rating: 3, DeltaT: 4}, {Rating: 3, DeltaT: 9}, {Rating: 4, DeltaT: 12}}}, Weight: 1},
+	}
+	mixedConfig := DefaultTrainingConfig()
+	mixedConfig.NumEpochs = 3
+	mixedConfig.BatchSize = 1
+	mixedConfig.MaxSeqLen = 3
+	var lastState ProgressState
+	mixedResult, err := TrainWithProgress(mixedItems, mixedConfig, func(state ProgressState) {
+		lastState = state
+	})
+	if err != nil {
+		t.Fatalf("Train mixed filtered: %v", err)
+	}
+	if lastState.ItemsTotal != 2 {
+		t.Errorf("mixed filtered ItemsTotal = %d, want 2 (filtered count)", lastState.ItemsTotal)
+	}
+	if !approxEqual(mixedResult.BestLoss, 0.10360005470718055, 1e-12) {
+		t.Errorf("mixed filtered BestLoss = %.17g, want pinned 0.10360005470718055", mixedResult.BestLoss)
+	}
+	if !approxEqual(mixedResult.FinalLoss, 0.10360005470718055, 1e-12) {
+		t.Errorf("mixed filtered FinalLoss = %.17g, want pinned 0.10360005470718055", mixedResult.FinalLoss)
+	}
+}
+
 func TestFilterBySeqLen(t *testing.T) {
 	items := []WeightedFSRSItem{
 		{Item: FSRSItem{Reviews: make([]FSRSReview, 2)}, Weight: 0.1},
@@ -863,6 +2008,132 @@ func TestFilterBySeqLen(t *testing.T) {
 		}
 		if filtered[i].Weight != wantWeights[i] {
 			t.Errorf("item %d: weight = %v, want %v", i, filtered[i].Weight, wantWeights[i])
+		}
+	}
+}
+
+func TestTrainZeroConfigUsesDefaults(t *testing.T) {
+	items := []WeightedFSRSItem{{
+		Item: FSRSItem{Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0},
+			{Rating: 3, DeltaT: 1},
+			{Rating: 4, DeltaT: 3},
+		}},
+		Weight: 1,
+	}}
+	result, err := Train(items, TrainingConfig{})
+	if err != nil {
+		t.Fatalf("Train: %v", err)
+	}
+	if len(result.Parameters) != NumParams {
+		t.Fatalf("got %d parameters, want %d", len(result.Parameters), NumParams)
+	}
+	if result.Epochs != DefaultTrainingConfig().NumEpochs {
+		t.Errorf("Epochs = %d, want default %d", result.Epochs, DefaultTrainingConfig().NumEpochs)
+	}
+	if math.IsNaN(result.BestLoss) || math.IsInf(result.BestLoss, 0) {
+		t.Errorf("BestLoss = %v, want finite", result.BestLoss)
+	}
+	moved := false
+	for i := 0; i < 17; i++ {
+		if result.Parameters[i] != defaultParameters[i] {
+			moved = true
+			break
+		}
+	}
+	if !moved {
+		t.Error("no non-short-term parameter moved under the zero config (learning-rate defaulting missing?)")
+	}
+
+	// Exact oracle for TrainingConfig{} on a multi-item, long-history
+	// fixture: pins every normalizeTrainingConfig default (NumEpochs,
+	// BatchSize, LearningRate, MaxSeqLen, NumRelearningSteps) at once —
+	// cross-defaulted fields (BatchSize=NumEpochs, LR=Gamma,
+	// MaxSeqLen=NumEpochs) all land elsewhere.
+	mk := func(reviews ...FSRSReview) WeightedFSRSItem {
+		return WeightedFSRSItem{Item: FSRSItem{Reviews: reviews}, Weight: 1}
+	}
+	zeroItems := []WeightedFSRSItem{
+		mk(FSRSReview{Rating: 3, DeltaT: 0}, FSRSReview{Rating: 3, DeltaT: 2}, FSRSReview{Rating: 4, DeltaT: 3}, FSRSReview{Rating: 3, DeltaT: 5}, FSRSReview{Rating: 4, DeltaT: 8}, FSRSReview{Rating: 3, DeltaT: 13}, FSRSReview{Rating: 2, DeltaT: 21}, FSRSReview{Rating: 4, DeltaT: 34}),
+		mk(FSRSReview{Rating: 2, DeltaT: 0}, FSRSReview{Rating: 3, DeltaT: 1}, FSRSReview{Rating: 3, DeltaT: 4}, FSRSReview{Rating: 4, DeltaT: 6}, FSRSReview{Rating: 3, DeltaT: 9}, FSRSReview{Rating: 4, DeltaT: 15}, FSRSReview{Rating: 3, DeltaT: 24}, FSRSReview{Rating: 4, DeltaT: 38}),
+		mk(FSRSReview{Rating: 4, DeltaT: 0}, FSRSReview{Rating: 4, DeltaT: 3}, FSRSReview{Rating: 3, DeltaT: 7}, FSRSReview{Rating: 3, DeltaT: 12}, FSRSReview{Rating: 2, DeltaT: 19}, FSRSReview{Rating: 3, DeltaT: 28}, FSRSReview{Rating: 4, DeltaT: 41}, FSRSReview{Rating: 3, DeltaT: 60}),
+		mk(FSRSReview{Rating: 1, DeltaT: 0}, FSRSReview{Rating: 3, DeltaT: 5}, FSRSReview{Rating: 3, DeltaT: 11}, FSRSReview{Rating: 4, DeltaT: 17}, FSRSReview{Rating: 3, DeltaT: 25}, FSRSReview{Rating: 4, DeltaT: 36}, FSRSReview{Rating: 3, DeltaT: 52}, FSRSReview{Rating: 4, DeltaT: 77}),
+		mk(FSRSReview{Rating: 3, DeltaT: 0}, FSRSReview{Rating: 4, DeltaT: 1}, FSRSReview{Rating: 3, DeltaT: 3}, FSRSReview{Rating: 3, DeltaT: 8}, FSRSReview{Rating: 4, DeltaT: 14}, FSRSReview{Rating: 3, DeltaT: 22}, FSRSReview{Rating: 3, DeltaT: 33}, FSRSReview{Rating: 2, DeltaT: 49}),
+		mk(FSRSReview{Rating: 2, DeltaT: 0}, FSRSReview{Rating: 2, DeltaT: 2}, FSRSReview{Rating: 3, DeltaT: 5}, FSRSReview{Rating: 4, DeltaT: 9}, FSRSReview{Rating: 4, DeltaT: 16}, FSRSReview{Rating: 3, DeltaT: 26}, FSRSReview{Rating: 4, DeltaT: 40}, FSRSReview{Rating: 3, DeltaT: 61}),
+		mk(FSRSReview{Rating: 4, DeltaT: 0}, FSRSReview{Rating: 3, DeltaT: 4}, FSRSReview{Rating: 4, DeltaT: 9}, FSRSReview{Rating: 3, DeltaT: 15}, FSRSReview{Rating: 3, DeltaT: 23}, FSRSReview{Rating: 4, DeltaT: 35}, FSRSReview{Rating: 3, DeltaT: 54}, FSRSReview{Rating: 4, DeltaT: 80}),
+		mk(FSRSReview{Rating: 3, DeltaT: 0}, FSRSReview{Rating: 1, DeltaT: 6}, FSRSReview{Rating: 3, DeltaT: 13}, FSRSReview{Rating: 4, DeltaT: 20}, FSRSReview{Rating: 3, DeltaT: 30}, FSRSReview{Rating: 3, DeltaT: 44}, FSRSReview{Rating: 4, DeltaT: 65}, FSRSReview{Rating: 3, DeltaT: 95}),
+	}
+	zeroResult, err := Train(zeroItems, TrainingConfig{})
+	if err != nil {
+		t.Fatalf("Train zero-config oracle: %v", err)
+	}
+	if !approxEqual(zeroResult.BestLoss, 0.074775768454804825, 1e-12) {
+		t.Errorf("zero-config BestLoss = %.17g, want pinned 0.074775768454804825", zeroResult.BestLoss)
+	}
+	if !approxEqual(zeroResult.FinalLoss, 0.074775768454804825, 1e-12) {
+		t.Errorf("zero-config FinalLoss = %.17g, want pinned 0.074775768454804825", zeroResult.FinalLoss)
+	}
+	wantZeroParams := []float64{0.3154923044420125, 1.3998564382172076, 2.414558623522344, 8.408998200605389, 6.311642533537045, 0.9487068011560034, 2.9184123423337787, 0.10086683990926588, 1.9878009450850491, 0.049663482637235384, 0.910630279837581, 1.5849971365333648, 0.001, 0.3630192499651858, 1.7507613456510647, 0.7183610723247061, 1.9882153213315472, 0, 0, 0, 0.256449788416573}
+	for i, want := range wantZeroParams {
+		if !approxEqual(zeroResult.Parameters[i], want, 1e-12) {
+			t.Errorf("zero-config W[%d] = %.17g, want pinned %.17g", i, zeroResult.Parameters[i], want)
+		}
+	}
+
+	// BatchSize default (512) vs MaxSeqLen default (64): with more than
+	// 64 items the batch count differs (1 batch of 512 vs 2 batches of
+	// 64), rescaling the epoch-loss mean.
+	manyResult, err := Train(RecencyWeightedItems(generateSyntheticData(100)), TrainingConfig{})
+	if err != nil {
+		t.Fatalf("Train zero-config 100 items: %v", err)
+	}
+	if !approxEqual(manyResult.BestLoss, 37.809038306010422, 1e-9) {
+		t.Errorf("zero-config 100-item BestLoss = %.17g, want pinned 37.809038306010422 (BatchSize default 512)", manyResult.BestLoss)
+	}
+	if !approxEqual(manyResult.FinalLoss, 37.809038306010422, 1e-9) {
+		t.Errorf("zero-config 100-item FinalLoss = %.17g, want pinned 37.809038306010422", manyResult.FinalLoss)
+	}
+
+	// MaxSeqLen default (64) vs BatchSize default (512): a 100-review
+	// item is filtered out under the correct default but retained under
+	// the swapped one, changing the training set and the loss.
+	longReviews := make([]FSRSReview, 100)
+	for i := range longReviews {
+		longReviews[i] = FSRSReview{Rating: 3, DeltaT: 1}
+	}
+	longReviews[0].DeltaT = 0
+	longMixed := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 2}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: longReviews}, Weight: 1},
+	}
+	longResult, err := Train(longMixed, TrainingConfig{})
+	if err != nil {
+		t.Fatalf("Train zero-config long history: %v", err)
+	}
+	if !approxEqual(longResult.BestLoss, 0.089712155266328558, 1e-12) {
+		t.Errorf("zero-config long-history BestLoss = %.17g, want pinned 0.089712155266328558 (MaxSeqLen default 64)", longResult.BestLoss)
+	}
+	if !approxEqual(longResult.FinalLoss, 0.089712155266328558, 1e-12) {
+		t.Errorf("zero-config long-history FinalLoss = %.17g, want pinned 0.089712155266328558", longResult.FinalLoss)
+	}
+
+	// NumRelearningSteps default (1) vs NumEpochs default (5): with
+	// short-term enabled, the steps=5 W17/W18 ceiling clips differently
+	// during lapse training, moving the pinned values below.
+	lapseZero := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 0}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 0}, {Rating: 4, DeltaT: 3}}}, Weight: 1},
+	}
+	stResult, err := Train(lapseZero, TrainingConfig{EnableShortTerm: true})
+	if err != nil {
+		t.Fatalf("Train zero-config short-term: %v", err)
+	}
+	if !approxEqual(stResult.BestLoss, 0.40379681707423887, 1e-12) {
+		t.Errorf("zero-config short-term BestLoss = %.17g, want pinned 0.40379681707423887", stResult.BestLoss)
+	}
+	for i, want := range map[int]float64{17: 0.42452271577889561, 18: 0.20833044648760776} {
+		if !approxEqual(stResult.Parameters[i], want, 1e-12) {
+			t.Errorf("zero-config short-term W[%d] = %.17g, want pinned %.17g (NumRelearningSteps default 1)", i, stResult.Parameters[i], want)
 		}
 	}
 }
@@ -902,6 +2173,298 @@ func TestFilterOutlierSortsGroupsForRemoval(t *testing.T) {
 	}
 	if len(trainItems) != 15 {
 		t.Errorf("got %d train items, want the 15-item 1-day group", len(trainItems))
+	}
+}
+
+func TestRunChunkedBoundaries(t *testing.T) {
+	ran := 0
+	runChunked(0, 4, func(int) { ran++ })
+	if ran != 0 {
+		t.Errorf("runChunked(0 chunks) ran process %d times, want 0", ran)
+	}
+
+	for _, limit := range []int{0, -1, 1} {
+		var seen []int
+		runChunked(5, limit, func(index int) { seen = append(seen, index) })
+		if len(seen) != 5 {
+			t.Fatalf("limit %d: ran %d chunks, want 5", limit, len(seen))
+		}
+		for index, got := range seen {
+			if got != index {
+				t.Errorf("limit %d: chunk order = %v, want sequential 0..4", limit, seen)
+				break
+			}
+		}
+	}
+
+	counts := make([]int32, 7)
+	runChunked(7, 16, func(index int) {
+		atomic.AddInt32(&counts[index], 1)
+	})
+	for index, count := range counts {
+		if count != 1 {
+			t.Errorf("chunk %d ran %d times, want exactly 1", index, count)
+		}
+	}
+
+	// A panic in a worker must propagate to the caller after all workers
+	// join: the recovered value is the worker's own panic value and every
+	// index ran exactly once before propagation.
+	panicCounts := make([]int32, 4)
+	func() {
+		defer func() {
+			recovered := recover()
+			if recovered != "chunk boom" {
+				t.Errorf("runChunked recovered %v, want the worker panic value %q", recovered, "chunk boom")
+			}
+			for index, count := range panicCounts {
+				if count != 1 {
+					t.Errorf("chunk %d ran %d times before propagation, want exactly 1", index, count)
+				}
+			}
+		}()
+		runChunked(4, 4, func(index int) {
+			atomic.AddInt32(&panicCounts[index], 1)
+			if index == 2 {
+				panic("chunk boom")
+			}
+		})
+	}()
+
+	// At most `limit` process calls run concurrently: the caller plus
+	// limit-1 goroutines. Spawning limit goroutines would exceed it.
+	var inFlight, maxInFlight int32
+	runChunked(8, 2, func(index int) {
+		cur := atomic.AddInt32(&inFlight, 1)
+		for {
+			m := atomic.LoadInt32(&maxInFlight)
+			if cur <= m || atomic.CompareAndSwapInt32(&maxInFlight, m, cur) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		atomic.AddInt32(&inFlight, -1)
+	})
+	if maxInFlight > 2 {
+		t.Errorf("runChunked(8, 2) max in-flight = %d, want <= 2", maxInFlight)
+	}
+	if maxInFlight < 1 {
+		t.Error("runChunked(8, 2) never ran a chunk")
+	}
+
+	// Every chunk panics: exactly one panic value propagates (exercised
+	// under -race for concurrent recording).
+	func() {
+		defer func() {
+			recovered := recover()
+			s, ok := recovered.(string)
+			if !ok || !strings.HasPrefix(s, "boom-") {
+				t.Errorf("all-panic runChunked recovered %v, want a chunk panic value boom-*", recovered)
+			}
+		}()
+		runChunked(4, 4, func(index int) {
+			panic(fmt.Sprintf("boom-%d", index))
+		})
+	}()
+}
+
+func TestBatchGradientParallelMatchesSequential(t *testing.T) {
+	items := generateSyntheticData(200)
+	if len(items) > 100 {
+		items = items[:100]
+	}
+	batch := make([]WeightedFSRSItem, len(items))
+	for i, item := range items {
+		batch[i] = WeightedFSRSItem{Item: item, Weight: 0.5 + 0.25*float64(i%4)}
+	}
+
+	p := newRuntimeParams(defaultParameters, true)
+	sequential := newBatchGradientWorkers(len(batch), 1)
+	parallel := newBatchGradientWorkers(len(batch), 4)
+
+	gradSequential := make([]float64, NumParams)
+	gradParallel := make([]float64, NumParams)
+	lossSequential := sequential.lossAndGrad(&p, batch, gradSequential)
+	lossParallel := parallel.lossAndGrad(&p, batch, gradParallel)
+
+	if !almostEqual(lossSequential, lossParallel, 1e-12) {
+		t.Errorf("loss sequential = %v, parallel = %v", lossSequential, lossParallel)
+	}
+	for i := range gradSequential {
+		if !almostEqual(gradSequential[i], gradParallel[i], 1e-12) {
+			t.Errorf("W[%d] sequential = %v, parallel = %v", i, gradSequential[i], gradParallel[i])
+		}
+	}
+
+	// Independent oracle: per-item accumulation without chunking must match
+	// the chunked reduction (catches shared chunk-indexing mutants that the
+	// 1-vs-4 comparison cannot).
+	wantGrad := make([]float64, NumParams)
+	var wantLoss float64
+	var caches []stepCache
+	for _, item := range batch {
+		itemLoss, _ := prefixLossAndGradInto(&p, item.Item, item.Weight, wantGrad, &caches)
+		wantLoss += itemLoss
+	}
+	if !almostEqual(lossSequential, wantLoss, 1e-9) {
+		t.Errorf("loss sequential = %v, independent oracle = %v", lossSequential, wantLoss)
+	}
+	for i := range wantGrad {
+		if !almostEqual(gradSequential[i], wantGrad[i], 1e-9) {
+			t.Errorf("W[%d] sequential = %v, independent oracle = %v", i, gradSequential[i], wantGrad[i])
+		}
+	}
+
+	// Reuse: a second call on the same workers and grad buffer must reproduce
+	// the oracle result (chunk buffers are reused across calls).
+	lossAgain := sequential.lossAndGrad(&p, batch, gradSequential)
+	if !almostEqual(lossAgain, wantLoss, 1e-9) {
+		t.Errorf("second-call loss = %v, independent oracle = %v", lossAgain, wantLoss)
+	}
+	for i := range wantGrad {
+		if !almostEqual(gradSequential[i], wantGrad[i], 1e-9) {
+			t.Errorf("W[%d] second call = %v, independent oracle = %v", i, gradSequential[i], wantGrad[i])
+		}
+	}
+	lossParallelAgain := parallel.lossAndGrad(&p, batch, gradParallel)
+	if !almostEqual(lossParallelAgain, wantLoss, 1e-9) {
+		t.Errorf("parallel second-call loss = %v, independent oracle = %v", lossParallelAgain, wantLoss)
+	}
+
+	// Reuse on a smaller final partial batch (one chunk instead of four):
+	// stale chunk buffers from the 100-item call must not leak into the
+	// reduction, at either worker limit.
+	smallBatch := batch[:5]
+	var smallWantGrad []float64
+	smallWantGrad = make([]float64, NumParams)
+	var smallWantLoss float64
+	for _, item := range smallBatch {
+		itemLoss, _ := prefixLossAndGradInto(&p, item.Item, item.Weight, smallWantGrad, &caches)
+		smallWantLoss += itemLoss
+	}
+	for name, w := range map[string]struct {
+		workers *batchGradientWorkers
+		grad    []float64
+	}{
+		"sequential": {sequential, gradSequential},
+		"parallel":   {parallel, gradParallel},
+	} {
+		gotLoss := w.workers.lossAndGrad(&p, smallBatch, w.grad)
+		if !almostEqual(gotLoss, smallWantLoss, 1e-9) {
+			t.Errorf("%s small-batch loss = %v, independent oracle = %v", name, gotLoss, smallWantLoss)
+		}
+		for i := range smallWantGrad {
+			if !almostEqual(w.grad[i], smallWantGrad[i], 1e-9) {
+				t.Errorf("%s small-batch W[%d] = %v, independent oracle = %v", name, i, w.grad[i], smallWantGrad[i])
+			}
+		}
+	}
+
+	// Malformed calls panic with their specific messages.
+	expectLossPanic := func(name, wantSub string, fn func()) {
+		t.Helper()
+		defer func() {
+			recovered := recover()
+			s, ok := recovered.(string)
+			if !ok || !strings.Contains(s, wantSub) {
+				t.Errorf("%s: recovered %v, want panic containing %q", name, recovered, wantSub)
+			}
+		}()
+		fn()
+	}
+	expectLossPanic("grad length", "grad has 20 values, want 21", func() {
+		sequential.lossAndGrad(&p, batch, make([]float64, NumParams-1))
+	})
+	bigBatch := make([]WeightedFSRSItem, 129)
+	for i := range bigBatch {
+		bigBatch[i] = batch[i%len(batch)]
+	}
+	expectLossPanic("capacity", "exceeds batchGradientWorkers capacity", func() {
+		sequential.lossAndGrad(&p, bigBatch, gradSequential)
+	})
+}
+
+func TestFreezeAndClipGradientsInPlace(t *testing.T) {
+	grad := make([]float64, NumParams)
+	for i := range grad {
+		grad[i] = float64(i + 1)
+	}
+
+	freezeInitialStabilityInPlace(grad)
+	freezeShortTermStabilityInPlace(grad)
+	for i := 0; i < 4; i++ {
+		if grad[i] != 0 {
+			t.Errorf("W[%d] = %v, want 0 after freezeInitialStabilityInPlace", i, grad[i])
+		}
+	}
+	for i := 17; i < 20; i++ {
+		if grad[i] != 0 {
+			t.Errorf("W[%d] = %v, want 0 after freezeShortTermStabilityInPlace", i, grad[i])
+		}
+	}
+
+	// Each helper alone zeroes only its targets: every non-target
+	// gradient survives untouched (index 4 is not an initial-stability
+	// weight; 17..19 are not initial-stability weights either).
+	onlyInitial := make([]float64, NumParams)
+	for i := range onlyInitial {
+		onlyInitial[i] = float64(i + 1)
+	}
+	freezeInitialStabilityInPlace(onlyInitial)
+	for i := range onlyInitial {
+		want := float64(i + 1)
+		if i < 4 {
+			want = 0
+		}
+		if onlyInitial[i] != want {
+			t.Errorf("freezeInitialStabilityInPlace alone grad[%d] = %v, want %v", i, onlyInitial[i], want)
+		}
+	}
+	onlyShort := make([]float64, NumParams)
+	for i := range onlyShort {
+		onlyShort[i] = float64(i + 1)
+	}
+	freezeShortTermStabilityInPlace(onlyShort)
+	for i := range onlyShort {
+		want := float64(i + 1)
+		if i >= 17 && i < 20 {
+			want = 0
+		}
+		if onlyShort[i] != want {
+			t.Errorf("freezeShortTermStabilityInPlace alone grad[%d] = %v, want %v", i, onlyShort[i], want)
+		}
+	}
+
+	clipGradientsInPlace(grad, 1.0)
+	var norm float64
+	for _, value := range grad {
+		norm += value * value
+	}
+	if !approxEqual(math.Sqrt(norm), 1.0, 1e-12) {
+		t.Errorf("clipped norm = %v, want 1", math.Sqrt(norm))
+	}
+
+	original := append([]float64(nil), defaultParameters[:]...)
+	copied := FreezeGradients(original, []int{0})
+	if copied[0] != 0 {
+		t.Error("FreezeGradients did not zero the requested index")
+	}
+	if original[0] != defaultParameters[0] {
+		t.Error("FreezeGradients mutated its input")
+	}
+}
+
+func BenchmarkTrain(b *testing.B) {
+	items := generateSyntheticData(100)
+	weightedItems := RecencyWeightedItems(items)
+
+	config := DefaultTrainingConfig()
+	config.NumEpochs = 1
+	config.BatchSize = 128
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = Train(weightedItems, config)
 	}
 }
 

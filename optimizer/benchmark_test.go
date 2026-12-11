@@ -1,6 +1,9 @@
 package optimizer
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func BenchmarkPrefixLossAndGrad(b *testing.B) {
 	cases := []struct {
@@ -40,6 +43,29 @@ func BenchmarkPrefixLossAndGrad(b *testing.B) {
 					gw[j] = 0
 				}
 				prefixLossAndGradInto(&p, tc.item, 1.0, gw, &caches)
+			}
+		})
+	}
+}
+
+func BenchmarkBatchGradient(b *testing.B) {
+	items := generateSyntheticData(2000)
+	batch := make([]WeightedFSRSItem, 0, 512)
+	for _, item := range items {
+		if len(batch) >= 512 {
+			break
+		}
+		batch = append(batch, WeightedFSRSItem{Item: item, Weight: 1})
+	}
+	p := newRuntimeParams(defaultParameters, true)
+
+	for _, workers := range []int{1, 6, 12} {
+		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
+			w := newBatchGradientWorkers(len(batch), workers)
+			grad := make([]float64, NumParams)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				w.lossAndGrad(&p, batch, grad)
 			}
 		})
 	}
