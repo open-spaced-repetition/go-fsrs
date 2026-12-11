@@ -268,6 +268,28 @@ func TestPrepareTrainingDataKeepsLargeInitGroup(t *testing.T) {
 	}
 }
 
+func TestInitializationUsesDefaultDecay(t *testing.T) {
+	// The S0 search intentionally uses the default decay; at t == s the
+	// retrievability must be 0.9 by definition.
+	for _, stability := range []float64{0.1, 1, 10, 100} {
+		got := powerForgettingCurveInit(stability, stability)
+		if !approxEqual(got, 0.9, 1e-12) {
+			t.Errorf("powerForgettingCurveInit(%v, %v) = %v, want 0.9", stability, stability, got)
+		}
+	}
+
+	// At t != s the value depends on the decay actually used; pin it to the
+	// FSRS-6 default decay (a wrong initDecay still gives 0.9 at t == s).
+	for _, tc := range []struct{ t, s float64 }{{2, 1}, {10, 3}, {1, 10}, {365, 30}} {
+		decay := -FSRS6DefaultDecay
+		factor := math.Pow(0.9, 1.0/decay) - 1.0
+		want := math.Pow(1.0+factor*tc.t/tc.s, decay)
+		if got := powerForgettingCurveInit(tc.t, tc.s); !approxEqual(got, want, 1e-12) {
+			t.Errorf("powerForgettingCurveInit(%v, %v) = %v, want %v", tc.t, tc.s, got, want)
+		}
+	}
+}
+
 func TestRecencyWeightedItemsTieBreak(t *testing.T) {
 	// 16 tied items (above the pdqsort insertion-sort threshold): within the
 	// tie, earlier original indices must receive lower weights.
@@ -414,6 +436,425 @@ func TestFilterOutlierSortsGroupsForRemoval(t *testing.T) {
 	}
 	if len(trainItems) != 15 {
 		t.Errorf("got %d train items, want the 15-item 1-day group", len(trainItems))
+	}
+}
+
+func TestSmoothAndFillMonotonicRegression(t *testing.T) {
+	// Regression case: fixing pairs narrow-to-wide in a single pass breaks
+	// pairs checked earlier; the result must still be non-decreasing.
+	result, err := SmoothAndFill(
+		map[uint32]float64{1: 4, 2: 3, 3: 2, 4: 1},
+		map[uint32]uint32{1: 100, 2: 1, 3: 1, 4: 1},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [4]float64{4, 4, 4, 4}
+	if result != want {
+		t.Errorf("result = %v, want %v", result, want)
+	}
+
+	// Equal counts take the else branch (smaller rating lowered to the
+	// larger rating's value), not the greater-count branch.
+	equalResult, err := SmoothAndFill(
+		map[uint32]float64{1: 4, 2: 3},
+		map[uint32]uint32{1: 3, 2: 3},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, value := range equalResult {
+		if !approxEqual(value, 3, 1e-9) {
+			t.Errorf("equal counts: result[%d] = %v, want 3 (smaller rating lowered)", i, value)
+		}
+	}
+}
+
+func TestSmoothAndFillValidatesRatings(t *testing.T) {
+	if _, err := SmoothAndFill(map[uint32]float64{0: 1}, map[uint32]uint32{0: 1}); err != ErrNotEnoughData {
+		t.Errorf("rating 0 only: err = %v, want ErrNotEnoughData", err)
+	}
+
+	result, err := SmoothAndFill(
+		map[uint32]float64{1: 2, 2: 3, 3: 4, 5: 99},
+		map[uint32]uint32{1: 1, 2: 1, 3: 1, 5: 1},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result[0] != 2 || result[1] != 3 || result[2] != 4 {
+		t.Errorf("invalid rating filtered: result = %v, want first three [2 3 4]", result)
+	}
+	wantR4 := math.Pow(3, 1.0-1.0/0.54) * math.Pow(4, 1.0/0.54)
+	if !approxEqual(result[3], wantR4, 1e-9) {
+		t.Errorf("result[3] = %v, want %v (interpolated from ratings 2 and 3)", result[3], wantR4)
+	}
+
+	result, err = SmoothAndFill(
+		map[uint32]float64{1: 1, 2: 2, 3: 3, 4: 4, 5: 99},
+		map[uint32]uint32{1: 1, 2: 1, 3: 1, 4: 1, 5: 1},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := [4]float64{1, 2, 3, 4}; result != want {
+		t.Errorf("five entries with one invalid: result = %v, want %v", result, want)
+	}
+
+	if _, err := SmoothAndFill(map[uint32]float64{2: 5}, map[uint32]uint32{}); err != ErrNotEnoughData {
+		t.Errorf("rating without count: err = %v, want ErrNotEnoughData", err)
+	}
+
+	if _, err := SmoothAndFill(map[uint32]float64{2: 5}, map[uint32]uint32{2: 0}); err != ErrNotEnoughData {
+		t.Errorf("zero count: err = %v, want ErrNotEnoughData", err)
+	}
+
+	result, err = SmoothAndFill(
+		map[uint32]float64{2: 5, 3: 7},
+		map[uint32]uint32{2: 0, 3: 5},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !approxEqual(result[2], 7, 1e-9) {
+		t.Errorf("zero-count rating dropped: result[2] = %v, want 7 (single rating 3 scaled)", result[2])
+	}
+
+	if _, err := SmoothAndFill(
+		map[uint32]float64{3: 0, 4: 0},
+		map[uint32]uint32{3: 1, 4: 1},
+	); err != ErrNotEnoughData {
+		t.Errorf("zero stabilities: err = %v, want ErrNotEnoughData", err)
+	}
+	if _, err := SmoothAndFill(
+		map[uint32]float64{1: math.Inf(1)},
+		map[uint32]uint32{1: 1},
+	); err != ErrNotEnoughData {
+		t.Errorf("infinite stability: err = %v, want ErrNotEnoughData", err)
+	}
+
+	// A NaN entry is dropped; the remaining valid rating still scales.
+	result, err = SmoothAndFill(
+		map[uint32]float64{2: math.NaN(), 3: 4},
+		map[uint32]uint32{2: 1, 3: 1},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !approxEqual(result[2], 4, 1e-9) {
+		t.Errorf("NaN dropped: result[2] = %v, want 4 (single rating 3 scaled)", result[2])
+	}
+	for i, value := range result {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			t.Errorf("result[%d] = %v, want finite", i, value)
+		}
+	}
+}
+
+func TestSmoothAndFillDoesNotMutateInput(t *testing.T) {
+	input := map[uint32]float64{1: 4, 2: 3, 3: 2, 5: 9}
+	counts := map[uint32]uint32{1: 100, 2: 1, 3: 1}
+	original := map[uint32]float64{1: 4, 2: 3, 3: 2, 5: 9}
+
+	if _, err := SmoothAndFill(input, counts); err != nil {
+		t.Fatal(err)
+	}
+	if len(input) != len(original) {
+		t.Fatalf("input mutated: %v, want %v", input, original)
+	}
+	for rating, value := range original {
+		if input[rating] != value {
+			t.Errorf("input[%d] = %v, want %v (caller map mutated)", rating, input[rating], value)
+		}
+	}
+}
+
+func TestSmoothAndFill(t *testing.T) {
+	t.Run("single rating scales defaults", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{2: 2 * defaultParameters[1]},
+			map[uint32]uint32{2: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := [4]float64{0.424, 2.5862, 4.613, 16.5912}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("single rating clamps to InitSMax", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{1: 1000},
+			map[uint32]uint32{1: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, value := range result {
+			if value != InitSMax {
+				t.Errorf("result[%d] = %v, want %v (InitSMax)", i, value, InitSMax)
+			}
+		}
+	})
+
+	t.Run("two ratings interpolate", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{1: 1, 3: 9},
+			map[uint32]uint32{1: 10, 3: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantR2 := math.Pow(1, 0.41) * math.Pow(9, 1-0.41)
+		wantR4 := math.Pow(wantR2, 1.0-1.0/0.54) * math.Pow(9, 1.0/0.54)
+		want := [4]float64{1, wantR2, 9, wantR4}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("three ratings interpolate", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{1: 1, 2: 3, 4: 9},
+			map[uint32]uint32{1: 10, 2: 10, 4: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantR3 := math.Pow(3, 1-0.54) * math.Pow(9, 0.54)
+		want := [4]float64{1, 3, wantR3, 9}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("ordering fix uses counts", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{1: 4, 2: 3},
+			map[uint32]uint32{1: 1, 2: 100},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, value := range result {
+			if !approxEqual(value, 3, 1e-9) {
+				t.Errorf("result[%d] = %v, want 3 (rating 1 lowered to rating 2)", i, value)
+			}
+		}
+	})
+
+	t.Run("two ratings 3 and 4", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{3: 3, 4: 9},
+			map[uint32]uint32{3: 10, 4: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantR2 := math.Pow(3, 1.0/(1.0-0.54)) * math.Pow(9, 1.0-1.0/(1.0-0.54))
+		wantR1 := math.Pow(wantR2, 1.0/0.41) * math.Pow(3, 1.0-1.0/0.41)
+		want := [4]float64{wantR1, wantR2, 3, 9}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("two ratings 1 and 4", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{1: 1, 4: 16},
+			map[uint32]uint32{1: 10, 4: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		denom := 0.41 + 0.54 - 0.41*0.54
+		wantR2 := math.Pow(1, 0.41/denom) * math.Pow(16, 1.0-0.41/denom)
+		wantR3 := math.Pow(1, 1.0-0.54/denom) * math.Pow(16, 0.54/denom)
+		want := [4]float64{1, wantR2, wantR3, 16}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("two ratings 2 and 4", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{2: 2, 4: 8},
+			map[uint32]uint32{2: 10, 4: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantR3 := math.Pow(2, 1.0-0.54) * math.Pow(8, 0.54)
+		wantR1 := math.Pow(2, 1.0/0.41) * math.Pow(wantR3, 1.0-1.0/0.41)
+		want := [4]float64{wantR1, 2, wantR3, 8}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("two ratings 2 and 3", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{2: 2, 3: 6},
+			map[uint32]uint32{2: 10, 3: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantR4 := math.Pow(2, 1.0-1.0/0.54) * math.Pow(6, 1.0/0.54)
+		wantR1 := math.Pow(2, 1.0/0.41) * math.Pow(6, 1.0-1.0/0.41)
+		want := [4]float64{wantR1, 2, 6, wantR4}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("two ratings 1 and 2 distinct", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{1: 2, 2: 3},
+			map[uint32]uint32{1: 10, 2: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantR3 := math.Pow(2, 1.0-1.0/(1.0-0.41)) * math.Pow(3, 1.0/(1.0-0.41))
+		wantR4 := math.Pow(3, 1.0-1.0/0.54) * math.Pow(wantR3, 1.0/0.54)
+		want := [4]float64{2, 3, wantR3, wantR4}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("three ratings missing 1", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{2: 2, 3: 5, 4: 9},
+			map[uint32]uint32{2: 10, 3: 10, 4: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantR1 := math.Pow(2, 1.0/0.41) * math.Pow(5, 1.0-1.0/0.41)
+		want := [4]float64{wantR1, 2, 5, 9}
+		for i := range want {
+			if !approxEqual(result[i], want[i], 1e-9) {
+				t.Errorf("result[%d] = %v, want %v", i, result[i], want[i])
+			}
+		}
+	})
+
+	t.Run("four ratings pass through", func(t *testing.T) {
+		result, err := SmoothAndFill(
+			map[uint32]float64{1: 1, 2: 2, 3: 3, 4: 4},
+			map[uint32]uint32{1: 10, 2: 10, 3: 10, 4: 10},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := [4]float64{1, 2, 3, 4}; result != want {
+			t.Errorf("result = %v, want %v", result, want)
+		}
+	})
+}
+
+func TestInitializeStabilityParameters(t *testing.T) {
+	if _, _, err := InitializeStabilityParameters(nil, 0.5); err != ErrNotEnoughData {
+		t.Errorf("empty input: err = %v, want ErrNotEnoughData", err)
+	}
+	invalid := []FSRSItem{{Reviews: []FSRSReview{{Rating: 5, DeltaT: 0}, {Rating: 3, DeltaT: 5}}}}
+	if _, _, err := InitializeStabilityParameters(invalid, 0.5); err != ErrNotEnoughData {
+		t.Errorf("invalid rating only: err = %v, want ErrNotEnoughData", err)
+	}
+
+	// Single rating 3: Laplace smoothing (avgRecall 0 over 3-count buckets
+	// gives recall 0.75 at both deltas) and the L1 term shape the optimum;
+	// the searched value is pinned exactly. Single-rating scaling then
+	// places the searched value at index 2 unchanged.
+	var items []FSRSItem
+	for i := 0; i < 3; i++ {
+		items = append(items, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 1}}})
+		items = append(items, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 100}}})
+	}
+	result, counts, err := InitializeStabilityParameters(items, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts[3] != 6 {
+		t.Errorf("counts[3] = %d, want 6", counts[3])
+	}
+	for _, badAvgRecall := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.1, 1.1} {
+		if _, _, err := InitializeStabilityParameters(items, badAvgRecall); err == nil || err == ErrNotEnoughData {
+			t.Errorf("avgRecall %v: err = %v, want validation rejection", badAvgRecall, err)
+		}
+	}
+	if _, _, err := InitializeStabilityParameters(items, 1); err != nil {
+		t.Errorf("avgRecall=1 (valid endpoint): err = %v, want nil", err)
+	}
+	if !approxEqual(result[2], 0.7845069138280012, 1e-6) {
+		t.Errorf("searched S0 for rating 3 = %v, want 0.7845069138280012", result[2])
+	}
+
+	// Two ratings whose raw searched values are out of order must come back
+	// non-decreasing after smoothing.
+	var mono []FSRSItem
+	for i := 0; i < 3; i++ {
+		mono = append(mono, FSRSItem{Reviews: []FSRSReview{{Rating: 1, DeltaT: 0}, {Rating: 4, DeltaT: 100}}})
+		mono = append(mono, FSRSItem{Reviews: []FSRSReview{{Rating: 4, DeltaT: 0}, {Rating: 1, DeltaT: 1}}})
+	}
+	monoResult, _, err := InitializeStabilityParameters(mono, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(monoResult); i++ {
+		if monoResult[i] < monoResult[i-1] && !approxEqual(monoResult[i], monoResult[i-1], 1e-9) {
+			t.Errorf("result = %v, want non-decreasing S0 by rating", monoResult)
+			break
+		}
+	}
+
+	// With avgRecall 0.5 the Laplace smoothing materially shifts the
+	// single-rating optimum (smoothed recall 0.875 at both deltas), landing
+	// on the default stability almost exactly.
+	avgResult, _, err := InitializeStabilityParameters(items, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !approxEqual(avgResult[2], defaultParameters[2], 1e-6) {
+		t.Errorf("avgRecall=0.5 searched S0 = %v, want default %v", avgResult[2], defaultParameters[2])
+	}
+
+	// Distinct ordered ratings 1 and 4 exercise the {1,4} interpolation
+	// with unequal endpoints; pin the exact smoothed result.
+	var ordered []FSRSItem
+	for i := 0; i < 3; i++ {
+		ordered = append(ordered, FSRSItem{Reviews: []FSRSReview{{Rating: 1, DeltaT: 0}, {Rating: 1, DeltaT: 1}}})
+		ordered = append(ordered, FSRSItem{Reviews: []FSRSReview{{Rating: 4, DeltaT: 0}, {Rating: 4, DeltaT: 100}}})
+	}
+	orderedResult, _, err := InitializeStabilityParameters(ordered, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrdered := [4]float64{0.0010000000353727469, 0.051715639565979715, 0.8024978685154189, 8.295600000014034}
+	for i := range wantOrdered {
+		if !approxEqual(orderedResult[i], wantOrdered[i], 1e-9) {
+			t.Errorf("ordered result[%d] = %v, want %v", i, orderedResult[i], wantOrdered[i])
+		}
 	}
 }
 
@@ -917,4 +1358,46 @@ func TestFilterOutlierFirstLongTermDelta(t *testing.T) {
 		}})
 	}
 	assertOnlyDelta("current review same-day", currentSameDay, 1, 30)
+}
+
+func TestSmoothAndFillExtremeValues(t *testing.T) {
+	// Extrapolation over huge finite pairs must clamp instead of NaN:
+	// Pow(1e308, 1/(1-w2)) overflows to +Inf and Pow(1e308, 1-1/(1-w2))
+	// underflows to 0, and Inf*0 in the direct product form would be NaN.
+	cases := []map[uint32]float64{
+		{3: 1e308, 4: 1e308},
+		{1: 1e308, 2: 1},
+		{1: 1, 4: 1e308},
+		{1: 1e308, 2: 1e308, 3: 1e308},
+	}
+	for _, stability := range cases {
+		counts := make(map[uint32]uint32, len(stability))
+		for rating := range stability {
+			counts[rating] = 1
+		}
+		result, err := SmoothAndFill(stability, counts)
+		if err != nil {
+			t.Fatalf("%v: err = %v", stability, err)
+		}
+		for i, value := range result {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				t.Errorf("%v: result[%d] = %v, want finite clamped value", stability, i, value)
+			}
+		}
+	}
+
+	// Equal huge pair: every extrapolated value is the pair value itself,
+	// clamped to InitSMax.
+	result, err := SmoothAndFill(
+		map[uint32]float64{3: 1e308, 4: 1e308},
+		map[uint32]uint32{3: 1, 4: 1},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, value := range result {
+		if value != InitSMax {
+			t.Errorf("equal huge pair: result[%d] = %v, want %v (InitSMax)", i, value, InitSMax)
+		}
+	}
 }
