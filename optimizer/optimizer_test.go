@@ -106,6 +106,230 @@ func TestDefaultParameters(t *testing.T) {
 	}
 }
 
+func TestModel_PowerForgettingCurve(t *testing.T) {
+	model := NewDefaultModel()
+
+	testCases := []struct {
+		t, s     float64
+		expected float64
+	}{
+		{0, 1, 1.0},       // At t=0, retrievability is 1
+		{1, 1, 0.9},       // At t=s, R should be 0.9 (by design)
+		{10, 10, 0.9},     // Scaling property
+		{100, 100, 0.9},   // More scaling
+		{1, 2, 0.9403443}, // From fsrs-rs tests
+		{2, 3, 0.9253786}, // From fsrs-rs tests
+		{3, 4, 0.9185229}, // From fsrs-rs tests
+	}
+
+	for _, tc := range testCases {
+		result := model.PowerForgettingCurve(tc.t, tc.s)
+		if !approxEqual(result, tc.expected, 0.001) {
+			t.Errorf("PowerForgettingCurve(%f, %f) = %f, expected %f", tc.t, tc.s, result, tc.expected)
+		}
+	}
+
+	// Custom decay comes from W[20], and out-of-domain inputs follow the
+	// shared curveForward semantics (t clamped at 0, s clamped to SMin).
+	custom := NewDefaultModel()
+	custom.W[20] = 0.5
+	decay := -0.5
+	factor := math.Pow(0.9, 1.0/decay) - 1.0
+	wantCustom := math.Pow(1.0+factor*20.0/10.0, decay)
+	if got := custom.PowerForgettingCurve(20, 10); !approxEqual(got, wantCustom, 1e-12) {
+		t.Errorf("custom decay: PowerForgettingCurve(20, 10) = %v, want %v", got, wantCustom)
+	}
+	if got := custom.PowerForgettingCurve(-5, 10); got != 1 {
+		t.Errorf("negative t: got %v, want 1 (t clamped to 0)", got)
+	}
+	wantS0 := math.Pow(1.0+factor*10/SMin, decay)
+	if got := custom.PowerForgettingCurve(10, 0); !approxEqual(got, wantS0, 1e-12) {
+		t.Errorf("s=0: got %v, want %v (s clamped to SMin)", got, wantS0)
+	}
+}
+
+func TestModel_InitStability(t *testing.T) {
+	model := NewDefaultModel()
+
+	for rating := 1; rating <= 4; rating++ {
+		s := model.InitStability(rating)
+		expected := defaultParameters[rating-1]
+		if !approxEqual(s, expected, 0.0001) {
+			t.Errorf("InitStability(%d) = %f, expected %f", rating, s, expected)
+		}
+	}
+
+	for _, rating := range []int{0, 5, -1} {
+		if s := model.InitStability(rating); !approxEqual(s, defaultParameters[2], 0.0001) {
+			t.Errorf("InitStability(%d) = %f, expected Good default %f", rating, s, defaultParameters[2])
+		}
+	}
+}
+
+func TestModel_InitDifficulty(t *testing.T) {
+	model := NewDefaultModel()
+
+	// Difficulty should decrease with higher ratings
+	prevD := 11.0 // Higher than max
+	for rating := 1; rating <= 4; rating++ {
+		d := model.InitDifficulty(rating)
+		if d >= prevD {
+			t.Errorf("InitDifficulty should decrease with rating: D(%d)=%f >= D(%d)=%f", rating, d, rating-1, prevD)
+		}
+		if d < DMin || d > DMax {
+			t.Errorf("InitDifficulty(%d) = %f, should be in [%f, %f]", rating, d, DMin, DMax)
+		}
+		prevD = d
+	}
+
+	wantByRating := [4]float64{6.4133, 5.1126, 2.1183, 1}
+	for rating := 1; rating <= 4; rating++ {
+		if got := model.InitDifficulty(rating); !approxEqual(got, wantByRating[rating-1], 1e-3) {
+			t.Errorf("InitDifficulty(%d) = %f, want %f", rating, got, wantByRating[rating-1])
+		}
+	}
+
+	custom := NewDefaultModel()
+	custom.W[4] = 5
+	custom.W[5] = 0.5
+	wantCustom := Clamp(5-math.Exp(0.5*2)+1, DMin, DMax)
+	if got := custom.InitDifficulty(3); !approxEqual(got, wantCustom, 1e-9) {
+		t.Errorf("custom InitDifficulty(3) = %f, want %f", got, wantCustom)
+	}
+}
+
+func TestModel_Forward(t *testing.T) {
+	model := NewDefaultModel()
+
+	item := FSRSItem{
+		Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0}, // First review: Good
+			{Rating: 3, DeltaT: 1}, // Second review after 1 day
+			{Rating: 3, DeltaT: 3}, // Third review after 3 days
+		},
+	}
+
+	state := model.Forward(item)
+
+	// Stability should be positive and reasonable
+	if state.Stability <= 0 {
+		t.Errorf("Stability should be > 0, got %f", state.Stability)
+	}
+	if state.Stability > SMax {
+		t.Errorf("Stability should be <= %f, got %f", SMax, state.Stability)
+	}
+
+	// Difficulty should be in valid range
+	if state.Difficulty < DMin || state.Difficulty > DMax {
+		t.Errorf("Difficulty should be in [%f, %f], got %f", DMin, DMax, state.Difficulty)
+	}
+
+	if !approxEqual(state.Stability, 19.83347346575959, 1e-9) || !approxEqual(state.Difficulty, 2.104331390846447, 1e-9) {
+		t.Errorf("Forward exact state = %+v, want {19.83347346575959 2.104331390846447}", state)
+	}
+
+	sameDay := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 0}, {Rating: 3, DeltaT: 5}}}
+	sameDayState := model.Forward(sameDay)
+	if !approxEqual(sameDayState.Stability, 23.883906061791155, 1e-9) || !approxEqual(sameDayState.Difficulty, 1, 1e-9) {
+		t.Errorf("Forward same-day state = %+v, want {23.883906061791155 1}", sameDayState)
+	}
+
+	// A negative DeltaT is clamped to 0 before branch selection, so it
+	// takes the same-day short-term branch exactly like DeltaT=0.
+	negState := model.Step(-1, 4, MemoryState{Stability: 10, Difficulty: 5}, false)
+	zeroState := model.Step(0, 4, MemoryState{Stability: 10, Difficulty: 5}, false)
+	if negState != zeroState {
+		t.Errorf("Step(-1, ...) = %+v, want Step(0, ...) = %+v (negative DeltaT clamped)", negState, zeroState)
+	}
+}
+
+func TestBCELoss(t *testing.T) {
+	predicted := []float64{0.9, 0.8, 0.7, 0.6}
+	actual := []float64{1.0, 1.0, 0.0, 0.0}
+	weights := []float64{1.0, 1.0, 1.0, 1.0}
+
+	loss := BCELoss(predicted, actual, weights, ReductionMean)
+
+	// Loss should be positive
+	if loss <= 0 {
+		t.Errorf("BCE loss should be > 0, got %f", loss)
+	}
+
+	// Perfect predictions should have low loss
+	perfectPredicted := []float64{0.999, 0.999, 0.001, 0.001}
+	perfectLoss := BCELoss(perfectPredicted, actual, weights, ReductionMean)
+
+	if perfectLoss >= loss {
+		t.Errorf("Perfect predictions should have lower loss: %f >= %f", perfectLoss, loss)
+	}
+
+	// Clamp extremes stay finite: p=0 and p=1 clamp to [1e-7, 1-1e-7].
+	clampLoss := BCELoss([]float64{0, 1}, []float64{1, 0}, nil, ReductionSum)
+	if !approxEqual(clampLoss, -2*math.Log(1e-7), 1e-6) {
+		t.Errorf("clamp extremes: got %v, want %v", clampLoss, -2*math.Log(1e-7))
+	}
+
+	// Reductions with non-uniform weights: losses are ln(2) per item, so
+	// sum = 4*ln(2) (weights), mean = sum/2 (count), auto = sum/4 (weight).
+	weighted := []float64{1, 3}
+	mean := BCELoss([]float64{0.5, 0.5}, []float64{1, 1}, weighted, ReductionMean)
+	if !approxEqual(mean, 2*math.Log(2), 1e-12) {
+		t.Errorf("ReductionMean = %v, want %v", mean, 2*math.Log(2))
+	}
+	sum := BCELoss([]float64{0.5, 0.5}, []float64{1, 1}, weighted, ReductionSum)
+	if !approxEqual(sum, 4*math.Log(2), 1e-12) {
+		t.Errorf("ReductionSum = %v, want %v", sum, 4*math.Log(2))
+	}
+	auto := BCELoss([]float64{0.5, 0.5}, []float64{1, 1}, weighted, ReductionAuto)
+	if !approxEqual(auto, math.Log(2), 1e-12) {
+		t.Errorf("ReductionAuto = %v, want %v", auto, math.Log(2))
+	}
+
+	mustPanic := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s: expected panic", name)
+			}
+		}()
+		fn()
+	}
+	mustPanic("invalid reduction on empty input", func() {
+		_ = BCELoss(nil, nil, nil, ReductionType(99))
+	})
+	mustPanic("invalid reduction on non-empty input", func() {
+		_ = BCELoss([]float64{0.5}, []float64{1}, nil, ReductionType(99))
+	})
+	mustPanic("predicted/actual length mismatch", func() {
+		_ = BCELoss([]float64{0.5}, []float64{1, 0}, nil, ReductionMean)
+	})
+	mustPanic("weights length mismatch", func() {
+		_ = BCELoss([]float64{0.5, 0.5}, []float64{1, 1}, []float64{1}, ReductionMean)
+	})
+}
+
+func TestNumericalGradient(t *testing.T) {
+	// Simple quadratic function: f(x) = x[0]^2 + x[1]^2
+	// Gradient: [2*x[0], 2*x[1]]
+	f := func(x []float64) float64 {
+		return x[0]*x[0] + x[1]*x[1]
+	}
+
+	params := []float64{3.0, 4.0}
+	grad := numericalGradient(f, params, 1e-7)
+
+	expectedGrad := []float64{6.0, 8.0} // 2*3, 2*4
+	if len(grad) != len(expectedGrad) {
+		t.Fatalf("numericalGradient length = %d, want %d", len(grad), len(expectedGrad))
+	}
+
+	for i := range grad {
+		if !approxEqual(grad[i], expectedGrad[i], 0.001) {
+			t.Errorf("Gradient[%d] = %f, expected %f", i, grad[i], expectedGrad[i])
+		}
+	}
+}
+
 func TestPrepareTrainingData(t *testing.T) {
 	items := []FSRSItem{
 		// Item with 1 long-term review -> candidate for init, but the
@@ -268,6 +492,74 @@ func TestPrepareTrainingDataKeepsLargeInitGroup(t *testing.T) {
 	}
 }
 
+func TestClipParametersHandlesOutOfBoundsBeforeCeiling(t *testing.T) {
+	params := make([]float64, NumParams)
+	copy(params, defaultParameters[:])
+	params[11] = -1
+	params[13] = -1
+	params[14] = -1
+	params[17] = 1
+	params[18] = 1
+
+	clipped := ClipParameters(params, 2, true)
+	for i, value := range clipped {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			t.Errorf("W[%d] = %v, want a finite value", i, value)
+		}
+	}
+	if clipped[17] < 0 || clipped[17] > 2 {
+		t.Errorf("W[17] = %v, want [0, 2]", clipped[17])
+	}
+	if clipped[18] < 0 || clipped[18] > 2 {
+		t.Errorf("W[18] = %v, want [0, 2]", clipped[18])
+	}
+
+	// Non-saturated ceiling with the W14 pre-clamp applied (W14=-1 clamps
+	// to 0 inside parameterBounds): pls uses the clamped W14, so the exact
+	// ceiling is sqrt(-pls/2) with pls from log(W11)+log(2^W13-1).
+	exactParams := make([]float64, NumParams)
+	copy(exactParams, defaultParameters[:])
+	exactParams[14] = -1
+	exactParams[17] = 1
+	exactParams[18] = 1
+	exactClipped := ClipParameters(exactParams, 2, true)
+	wantCeiling := math.Sqrt(-(math.Log(defaultParameters[11]) + math.Log(math.Pow(2, defaultParameters[13])-1)) / 2)
+	if !approxEqual(exactClipped[17], wantCeiling, 1e-9) || !approxEqual(exactClipped[18], wantCeiling, 1e-9) {
+		t.Errorf("W[17]/W[18] = %v/%v, want exact ceiling %v", exactClipped[17], exactClipped[18], wantCeiling)
+	}
+}
+
+func TestClipParametersUsesSchedulerCeilingFloor(t *testing.T) {
+	params := make([]float64, NumParams)
+	copy(params, defaultParameters[:])
+	params[11] = 5.0
+	params[13] = 0.9
+	params[14] = 4.0
+	params[17] = 1.0
+	params[18] = 1.0
+
+	clipped := ClipParameters(params, 2, true)
+	if !approxEqual(clipped[17], 0.01, 1e-12) {
+		t.Errorf("W[17] = %v, want the scheduler ceiling floor 0.01", clipped[17])
+	}
+	if !approxEqual(clipped[18], 0.01, 1e-12) {
+		t.Errorf("W[18] = %v, want the scheduler ceiling floor 0.01", clipped[18])
+	}
+
+	// Interior (non-floor) ceiling: defaults with 2 steps give
+	// sqrt(-pls/2) strictly inside (0.01, 2).
+	interior := make([]float64, NumParams)
+	copy(interior, defaultParameters[:])
+	interior[17] = 1
+	interior[18] = 1
+	interiorClipped := ClipParameters(interior, 2, true)
+	pls := math.Log(defaultParameters[11]) + math.Log(math.Pow(2, defaultParameters[13])-1) + defaultParameters[14]*0.3
+	wantInterior := math.Sqrt(-pls / 2)
+	if !approxEqual(interiorClipped[17], wantInterior, 1e-9) || !approxEqual(interiorClipped[18], wantInterior, 1e-9) {
+		t.Errorf("W[17]/W[18] = %v/%v, want interior ceiling %v", interiorClipped[17], interiorClipped[18], wantInterior)
+	}
+}
+
 func TestInitializationUsesDefaultDecay(t *testing.T) {
 	// The S0 search intentionally uses the default decay; at t == s the
 	// retrievability must be 0.9 by definition.
@@ -379,6 +671,180 @@ func TestCalculateAverageRecall(t *testing.T) {
 	}
 }
 
+func TestClipParameters(t *testing.T) {
+	// Create parameters with out-of-range values
+	params := make([]float64, NumParams)
+	copy(params, defaultParameters[:])
+
+	// Set some invalid values
+	params[0] = -1     // Should be clipped to SMin
+	params[4] = 15     // D0 should be clipped to 10
+	params[7] = 2      // Mean reversion should be clipped to 0.75
+	params[19] = 0     // Short-term floor should be 0.01 when enabled
+	params[20] = 0.001 // Decay too low
+
+	inputCopy := append([]float64(nil), params...)
+	clipped := ClipParameters(params, 1, true)
+	for i := range params {
+		if params[i] != inputCopy[i] {
+			t.Errorf("ClipParameters mutated input[%d]: %v -> %v, want unchanged", i, inputCopy[i], params[i])
+		}
+	}
+
+	if clipped[0] != SMin {
+		t.Errorf("S0 should be clipped to %f, got %f", SMin, clipped[0])
+	}
+	if clipped[4] != DMax {
+		t.Errorf("D0 should be clipped to %f, got %f", DMax, clipped[4])
+	}
+	if clipped[7] != 0.75 {
+		t.Errorf("Mean reversion should be clipped to 0.75, got %f", clipped[7])
+	}
+	if clipped[19] != 0.01 {
+		t.Errorf("W19 should be clipped to 0.01 when short-term is enabled, got %f", clipped[19])
+	}
+	if clipped[20] != 0.1 {
+		t.Errorf("Decay should be clipped to 0.1, got %f", clipped[20])
+	}
+
+	// Longer than NumParams: only the first NumParams entries are clipped
+	// and the tail is left unchanged (no panic).
+	long := make([]float64, NumParams+1)
+	copy(long, defaultParameters[:])
+	long[0] = -1
+	long[NumParams] = 999
+	clippedLong := ClipParameters(long, 1, true)
+	if len(clippedLong) != NumParams+1 || clippedLong[0] != SMin {
+		t.Errorf("long slice: got len %d W[0] %v, want len %d W[0] SMin", len(clippedLong), clippedLong[0], NumParams+1)
+	}
+	if clippedLong[NumParams] != 999 {
+		t.Errorf("long slice tail = %v, want untouched 999", clippedLong[NumParams])
+	}
+
+	// Shorter than NumParams: returned unclipped by the explicit guard.
+	short := []float64{-5, 99, 0.5}
+	clippedShort := ClipParameters(short, 1, true)
+	if len(clippedShort) != len(short) || clippedShort[0] != -5 || clippedShort[1] != 99 || clippedShort[2] != 0.5 {
+		t.Errorf("short slice = %v, want unclipped %v", clippedShort, short)
+	}
+
+	// Unordered S0 values become non-decreasing after clipping.
+	unordered := make([]float64, NumParams)
+	copy(unordered, defaultParameters[:])
+	unordered[0], unordered[1], unordered[2], unordered[3] = 5, 4, 3, 2
+	clippedUnordered := ClipParameters(unordered, 1, true)
+	for i := 1; i < 4; i++ {
+		if clippedUnordered[i] < clippedUnordered[i-1] {
+			t.Errorf("S0 not ordered after clip: %v", clippedUnordered[:4])
+			break
+		}
+	}
+
+	// With short-term disabled the W19 floor does not apply.
+	noShort := make([]float64, NumParams)
+	copy(noShort, defaultParameters[:])
+	noShort[19] = 0
+	if clippedNoShort := ClipParameters(noShort, 1, false); clippedNoShort[19] != 0 {
+		t.Errorf("short-term off W[19] = %v, want 0 (no floor)", clippedNoShort[19])
+	}
+
+	// With one relearning step the W17/W18 ceiling is the initial 2.0.
+	ceilingParams := make([]float64, NumParams)
+	copy(ceilingParams, defaultParameters[:])
+	ceilingParams[17] = 3
+	ceilingParams[18] = 3
+	ceilingClipped := ClipParameters(ceilingParams, 1, true)
+	if ceilingClipped[17] != 2 || ceilingClipped[18] != 2 {
+		t.Errorf("steps=1 ceiling: W[17]=%v W[18]=%v, want both 2", ceilingClipped[17], ceilingClipped[18])
+	}
+}
+
+func TestL2Regularization(t *testing.T) {
+	w := []float64{1.0, 2.0, 3.0}
+	initW := []float64{0.0, 0.0, 0.0}
+	stddev := []float64{1.0, 1.0, 1.0}
+
+	penalty := L2Regularization(w, initW, stddev, 1.0, 10, 100)
+
+	// penalty = sum((w - initW)^2 / stddev^2) * gamma * batchSize / totalSize
+	// = (1 + 4 + 9) * 1.0 * 10 / 100 = 14 * 0.1 = 1.4
+	expected := 1.4
+	if !approxEqual(penalty, expected, 0.001) {
+		t.Errorf("L2 penalty = %f, expected %f", penalty, expected)
+	}
+
+	// Zero-stddev entries are skipped; the remaining term still counts.
+	zeroSigma := L2Regularization([]float64{1, 2}, []float64{0, 0}, []float64{0, 1}, 1.0, 10, 100)
+	if !approxEqual(zeroSigma, 0.4, 1e-12) {
+		t.Errorf("zero stddev: penalty = %f, want 0.4 (only the sigma=1 term)", zeroSigma)
+	}
+
+	// Zero totalSize returns 0 instead of dividing by zero.
+	if got := L2Regularization(w, initW, stddev, 1.0, 10, 0); got != 0 {
+		t.Errorf("zero totalSize: got %v, want 0", got)
+	}
+
+	// Mismatched lengths return 0.
+	if got := L2Regularization([]float64{1, 2, 3}, []float64{0, 0}, stddev, 1.0, 10, 100); got != 0 {
+		t.Errorf("mismatched lengths: got %v, want 0", got)
+	}
+
+	// Negative counts return 0 instead of flipping the penalty sign.
+	if got := L2Regularization(w, initW, stddev, 1.0, 10, -100); got != 0 {
+		t.Errorf("negative totalSize: got %v, want 0", got)
+	}
+	if got := L2Regularization(w, initW, stddev, 1.0, -10, 100); got != 0 {
+		t.Errorf("negative batchSize: got %v, want 0", got)
+	}
+}
+
+// ============== Integration Tests ==============
+
+// generateSyntheticData creates synthetic review data for testing
+func generateSyntheticData(numCards int) []FSRSItem {
+	items := make([]FSRSItem, 0, numCards*3)
+
+	// Simple LCG for reproducible random numbers
+	seed := uint64(12345)
+	random := func() float64 {
+		seed = seed*6364136223846793005 + 1442695040888963407
+		return float64(seed>>33) / float64(1<<31)
+	}
+
+	for card := 0; card < numCards; card++ {
+		// Each card has 2-5 reviews
+		numReviews := 2 + int(random()*4)
+		deltaT := uint32(0)
+
+		for review := 1; review < numReviews; review++ {
+			reviews := make([]FSRSReview, review+1)
+
+			// First review always has deltaT=0
+			reviews[0] = FSRSReview{
+				Rating: uint32(1 + int(random()*4)), // 1-4
+				DeltaT: 0,
+			}
+
+			// Subsequent reviews
+			for r := 1; r <= review; r++ {
+				deltaT = uint32(1 + int(random()*30)) // 1-30 days
+				rating := uint32(2 + int(random()*3)) // 2-4 (mostly pass)
+				if random() < 0.1 {
+					rating = 1 // 10% failure rate
+				}
+				reviews[r] = FSRSReview{
+					Rating: rating,
+					DeltaT: deltaT,
+				}
+			}
+
+			items = append(items, FSRSItem{Reviews: reviews})
+		}
+	}
+
+	return items
+}
+
 func TestFilterBySeqLen(t *testing.T) {
 	items := []WeightedFSRSItem{
 		{Item: FSRSItem{Reviews: make([]FSRSReview, 2)}, Weight: 0.1},
@@ -436,6 +902,38 @@ func TestFilterOutlierSortsGroupsForRemoval(t *testing.T) {
 	}
 	if len(trainItems) != 15 {
 		t.Errorf("got %d train items, want the 15-item 1-day group", len(trainItems))
+	}
+}
+
+func BenchmarkNumericalGradient(b *testing.B) {
+	items := generateSyntheticData(50)
+	weightedItems := RecencyWeightedItems(items)
+	initW := defaultParameters[:]
+
+	lossFunc := CreateLossFunction(weightedItems, initW, 1.0, len(weightedItems), true)
+	params := defaultParameters[:]
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = numericalGradient(lossFunc, params, 1e-7)
+	}
+}
+
+func BenchmarkForward(b *testing.B) {
+	model := NewDefaultModel()
+	item := FSRSItem{
+		Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0},
+			{Rating: 3, DeltaT: 1},
+			{Rating: 4, DeltaT: 3},
+			{Rating: 3, DeltaT: 7},
+			{Rating: 2, DeltaT: 14},
+		},
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = model.Forward(item)
 	}
 }
 
@@ -856,6 +1354,374 @@ func TestInitializeStabilityParameters(t *testing.T) {
 			t.Errorf("ordered result[%d] = %v, want %v", i, orderedResult[i], wantOrdered[i])
 		}
 	}
+}
+
+func TestGradientClipping(t *testing.T) {
+	// The no-clip path returns a copy, not the caller's slice.
+	grad := []float64{1, 2}
+	clipped := GradientClipping(grad, 10)
+	clipped[0] = 999
+	if grad[0] != 1 {
+		t.Errorf("input mutated through returned slice: %v", grad)
+	}
+	if clipped[1] != 2 {
+		t.Errorf("clipped[1] = %v, want 2 (below-norm copy unchanged)", clipped[1])
+	}
+
+	// Non-positive maxNorm returns an unscaled copy.
+	grad2 := []float64{3, 4}
+	clipped2 := GradientClipping(grad2, 0)
+	clipped2[0] = 999
+	if grad2[0] != 3 || clipped2[1] != 4 {
+		t.Errorf("maxNorm<=0: grad = %v, clipped = %v, want unscaled copy", grad2, clipped2)
+	}
+
+	// Huge finite gradients scale by the max-scaled norm instead of
+	// overflowing the sum of squares to +Inf and zeroing everything.
+	huge := []float64{1e200, 1e200}
+	scaled := GradientClipping(huge, 10)
+	want := 10 / math.Sqrt(2)
+	for i, value := range scaled {
+		if !approxEqual(value, want, 1e-6) {
+			t.Errorf("scaled[%d] = %v, want %v", i, value, want)
+		}
+	}
+	if huge[0] != 1e200 {
+		t.Errorf("huge input mutated: %v", huge)
+	}
+
+	// NaN gradients are returned unchanged (finite guard).
+	nanClipped := GradientClipping([]float64{math.NaN(), 1}, 10)
+	if !math.IsNaN(nanClipped[0]) || nanClipped[1] != 1 {
+		t.Errorf("NaN grad: got %v, want unchanged copy", nanClipped)
+	}
+
+	// Norm overflow to +Inf takes the divided scale form instead of
+	// zeroing (or NaN via 0*Inf on the zero entry).
+	hugePair := GradientClipping([]float64{1.5e308, 1.5e308, 0}, 10)
+	wantHuge := 10 / math.Sqrt(2)
+	for i, value := range hugePair {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			t.Errorf("huge pair: scaled[%d] = %v, want finite", i, value)
+		}
+	}
+	if !approxEqual(hugePair[0], wantHuge, 1e-6) || !approxEqual(hugePair[1], wantHuge, 1e-6) {
+		t.Errorf("huge pair scaled = %v, want [%v %v 0]", hugePair, wantHuge, wantHuge)
+	}
+	if hugePair[2] != 0 {
+		t.Errorf("huge pair zero entry = %v, want 0 (not NaN)", hugePair[2])
+	}
+
+	// Negative maxNorm returns an unscaled copy.
+	negGrad := []float64{3, 4}
+	negClipped := GradientClipping(negGrad, -5)
+	negClipped[0] = 999
+	if negGrad[0] != 3 || negClipped[1] != 4 {
+		t.Errorf("negative maxNorm: grad = %v, clipped = %v, want unscaled copy", negGrad, negClipped)
+	}
+
+	// Infinite maxNorm never clips and never corrupts finite gradients.
+	infClipped := GradientClipping([]float64{3, 4}, math.Inf(1))
+	if infClipped[0] != 3 || infClipped[1] != 4 {
+		t.Errorf("infinite maxNorm: got %v, want unchanged [3 4]", infClipped)
+	}
+	// NaN maxNorm never clips either.
+	nanMaxClipped := GradientClipping([]float64{3, 4}, math.NaN())
+	if nanMaxClipped[0] != 3 || nanMaxClipped[1] != 4 {
+		t.Errorf("NaN maxNorm: got %v, want unchanged [3 4]", nanMaxClipped)
+	}
+
+	// A tiny maxNorm against huge gradients must scale proportionally,
+	// not underflow the precomputed scale factor to zero.
+	tinyPair := GradientClipping([]float64{1.5e308, 1.5e308, 0}, 1e-20)
+	wantTiny := 1e-20 / math.Sqrt(2)
+	for i := 0; i < 2; i++ {
+		if tinyPair[i] == 0 || math.Abs(tinyPair[i]-wantTiny)/wantTiny > 1e-9 {
+			t.Errorf("tiny maxNorm pair[%d] = %v, want %v", i, tinyPair[i], wantTiny)
+		}
+	}
+	if tinyPair[2] != 0 {
+		t.Errorf("tiny maxNorm pair zero entry = %v, want 0", tinyPair[2])
+	}
+	if tinySingle := GradientClipping([]float64{1e308}, 1e-20); tinySingle[0] != 1e-20 {
+		t.Errorf("tiny maxNorm single = %v, want 1e-20", tinySingle[0])
+	}
+}
+
+func TestGradientDescentGuards(t *testing.T) {
+	params := []float64{1, 2, 3}
+
+	short := GradientDescent(params, []float64{0.1}, 0.5)
+	wantShort := []float64{0.95, 2, 3}
+	for i := range wantShort {
+		if !approxEqual(short[i], wantShort[i], 1e-12) {
+			t.Errorf("short grad: result[%d] = %v, want %v", i, short[i], wantShort[i])
+		}
+	}
+
+	long := GradientDescent(params, []float64{0.1, 0.2, 0.3, 0.4}, 0.5)
+	wantLong := []float64{0.95, 1.9, 2.85}
+	for i := range wantLong {
+		if !approxEqual(long[i], wantLong[i], 1e-12) {
+			t.Errorf("long grad: result[%d] = %v, want %v", i, long[i], wantLong[i])
+		}
+	}
+}
+
+func TestRMSE(t *testing.T) {
+	if got := RMSE([]float64{1, 2}, []float64{0, 0}); !approxEqual(got, math.Sqrt(2.5), 1e-12) {
+		t.Errorf("RMSE([1 2],[0 0]) = %v, want %v", got, math.Sqrt(2.5))
+	}
+	if got := RMSE(nil, nil); got != 0 {
+		t.Errorf("RMSE empty = %v, want 0", got)
+	}
+	if got := RMSE([]float64{1}, []float64{1, 2}); got != 0 {
+		t.Errorf("RMSE mismatch = %v, want 0", got)
+	}
+	if got := RMSE([]float64{2}, []float64{0, 0}); got != 0 {
+		t.Errorf("RMSE mismatch nonzero first diff = %v, want 0", got)
+	}
+	if got := RMSE([]float64{1, 2}, []float64{1, 2}); got != 0 {
+		t.Errorf("RMSE perfect = %v, want 0", got)
+	}
+}
+
+func TestLogLoss(t *testing.T) {
+	if got := LogLoss([]float64{0.5, 0.5}, []float64{1, 0}); !approxEqual(got, math.Log(2), 1e-12) {
+		t.Errorf("LogLoss halves = %v, want mean ln(2) = %v", got, math.Log(2))
+	}
+	if got := LogLoss([]float64{0.9}, []float64{1}); !approxEqual(got, -math.Log(0.9), 1e-12) {
+		t.Errorf("LogLoss single = %v, want %v", got, -math.Log(0.9))
+	}
+	// Asymmetric label-0 case pins label handling: -log(1-0.9).
+	if got := LogLoss([]float64{0.9}, []float64{0}); !approxEqual(got, -math.Log(0.1), 1e-12) {
+		t.Errorf("LogLoss label-0 = %v, want %v", got, -math.Log(0.1))
+	}
+	if got := LogLoss(nil, nil); got != 0 {
+		t.Errorf("LogLoss empty = %v, want 0", got)
+	}
+	if got := LogLoss([]float64{0.5}, []float64{1, 0}); got != 0 {
+		t.Errorf("LogLoss mismatch = %v, want 0", got)
+	}
+}
+
+func TestCreateLossFunction(t *testing.T) {
+	items := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 0}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 3}}}, Weight: 0.7},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 5}}}, Weight: 2},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 2, DeltaT: 5}}}, Weight: 1.3},
+	}
+	initW := make([]float64, NumParams)
+	copy(initW, defaultParameters[:])
+	initW[4] += 1
+	params := make([]float64, NumParams)
+	copy(params, defaultParameters[:])
+
+	for _, shortTerm := range []bool{true, false} {
+		wantModel := NewModelFromSlice(params)
+		wantModel.EnableShortTerm = shortTerm
+		want := ComputeTotalLoss(wantModel, items, initW, 0.5, len(items))
+		got := CreateLossFunction(items, initW, 0.5, len(items), shortTerm)(params)
+		if !approxEqual(got, want, 1e-12) {
+			t.Errorf("shortTerm=%v: got %v, want %v", shortTerm, got, want)
+		}
+	}
+
+	withGamma := CreateLossFunction(items, initW, 0.5, len(items), true)(params)
+	noGamma := CreateLossFunction(items, initW, 0, len(items), true)(params)
+	if !(withGamma > noGamma) {
+		t.Errorf("gamma forwarding: withGamma=%v noGamma=%v, want withGamma > noGamma", withGamma, noGamma)
+	}
+
+	// Absolute pin: the single-review item is excluded from scoring and
+	// from the L2 batch count; the Hard current review scores as pass.
+	pinned := CreateLossFunction(items, initW, 0.5, len(items), true)(params)
+	if !approxEqual(pinned, 1.5958626555570898, 1e-9) {
+		t.Errorf("pinned loss = %v, want 1.5958626555570898", pinned)
+	}
+
+	// The exported ComputeBatchLoss wrapper itself (not only the internal
+	// helper reached via ComputeTotalLoss) returns the ReductionSum over
+	// scored items, excluding the single-review item.
+	batchModel := NewModelFromSlice(params)
+	wantBatch, scored := computeBatchLoss(batchModel, items)
+	if scored != 3 {
+		t.Fatalf("computeBatchLoss scored = %d, want 3 (single-review item excluded)", scored)
+	}
+	if got := ComputeBatchLoss(batchModel, items); got != wantBatch {
+		t.Errorf("ComputeBatchLoss = %v, want ReductionSum %v", got, wantBatch)
+	}
+}
+
+func TestFreezeGradients(t *testing.T) {
+	grad := []float64{1, 2, 3, 4, 5}
+	frozen := FreezeGradients(grad, []int{1, 3})
+	want := []float64{1, 0, 3, 0, 5}
+	for i := range want {
+		if frozen[i] != want[i] {
+			t.Errorf("frozen[%d] = %v, want %v", i, frozen[i], want[i])
+		}
+	}
+	if fmt.Sprint(grad) != fmt.Sprint([]float64{1, 2, 3, 4, 5}) {
+		t.Errorf("input mutated: %v, want unchanged [1 2 3 4 5]", grad)
+	}
+
+	short := []float64{7, 8}
+	freezeGradientsInPlace(short, []int{0, 5, -1})
+	if short[0] != 0 || short[1] != 8 {
+		t.Errorf("short in-place freeze = %v, want [0 8] (out-of-range skipped)", short)
+	}
+
+	// Boundary: the last index freezes; idx == len(grad) is skipped, no panic.
+	boundary := []float64{1, 2, 3}
+	frozenBoundary := FreezeGradients(boundary, []int{2, 3})
+	if fmt.Sprint(frozenBoundary) != fmt.Sprint([]float64{1, 2, 0}) {
+		t.Errorf("boundary freeze = %v, want [1 2 0]", frozenBoundary)
+	}
+	boundaryInPlace := []float64{1, 2, 3}
+	freezeGradientsInPlace(boundaryInPlace, []int{2, 3, -1})
+	if fmt.Sprint(boundaryInPlace) != fmt.Sprint([]float64{1, 2, 0}) {
+		t.Errorf("boundary in-place freeze = %v, want [1 2 0]", boundaryInPlace)
+	}
+
+	full := make([]float64, NumParams)
+	for i := range full {
+		full[i] = float64(i + 1)
+	}
+	initFrozen := FreezeInitialStability(full)
+	for i := 0; i < 4; i++ {
+		if initFrozen[i] != 0 {
+			t.Errorf("FreezeInitialStability[%d] = %v, want 0", i, initFrozen[i])
+		}
+	}
+	if initFrozen[4] != full[4] {
+		t.Errorf("FreezeInitialStability[4] = %v, want untouched %v", initFrozen[4], full[4])
+	}
+
+	shortFrozen := FreezeShortTermStability(full)
+	for _, index := range []int{17, 18, 19} {
+		if shortFrozen[index] != 0 {
+			t.Errorf("FreezeShortTermStability[%d] = %v, want 0", index, shortFrozen[index])
+		}
+	}
+
+	initInPlace := make([]float64, NumParams)
+	shortInPlace := make([]float64, NumParams)
+	for i := range initInPlace {
+		initInPlace[i] = float64(i + 1)
+		shortInPlace[i] = float64(i + 1)
+	}
+	freezeInitialStabilityInPlace(initInPlace)
+	freezeShortTermStabilityInPlace(shortInPlace)
+	for i := 0; i < 4; i++ {
+		if initInPlace[i] != 0 {
+			t.Errorf("freezeInitialStabilityInPlace[%d] = %v, want 0", i, initInPlace[i])
+		}
+	}
+	if initInPlace[4] != 5 {
+		t.Errorf("freezeInitialStabilityInPlace[4] = %v, want untouched 5", initInPlace[4])
+	}
+	for _, index := range []int{17, 18, 19} {
+		if shortInPlace[index] != 0 {
+			t.Errorf("freezeShortTermStabilityInPlace[%d] = %v, want 0", index, shortInPlace[index])
+		}
+	}
+	if shortInPlace[16] != 17 || shortInPlace[20] != 21 {
+		t.Errorf("freezeShortTermStabilityInPlace neighbours mutated: %v", shortInPlace)
+	}
+	if shortFrozen[16] != full[16] || shortFrozen[20] != full[20] {
+		t.Errorf("FreezeShortTermStability neighbours mutated: %v", shortFrozen)
+	}
+	if fmt.Sprint(full) != fmt.Sprint(func() []float64 {
+		orig := make([]float64, NumParams)
+		for i := range orig {
+			orig[i] = float64(i + 1)
+		}
+		return orig
+	}()) {
+		t.Error("Freeze* wrappers mutated their input")
+	}
+}
+
+func TestModelAccessorsAndBatches(t *testing.T) {
+	model := NewDefaultModel()
+
+	params := model.Parameters()
+	if len(params) != NumParams {
+		t.Fatalf("Parameters length = %d, want %d", len(params), NumParams)
+	}
+	for i := range params {
+		if params[i] != model.W[i] {
+			t.Errorf("Parameters[%d] = %v, want model W value %v", i, params[i], model.W[i])
+		}
+	}
+	params[0] = 999
+	if model.W[0] == 999 {
+		t.Error("Parameters returned an alias of W")
+	}
+
+	replacement := make([]float64, NumParams)
+	copy(replacement, defaultParameters[:])
+	replacement[4] = 5
+	model.SetParameters(replacement)
+	if model.W[4] != 5 {
+		t.Errorf("SetParameters: W[4] = %v, want 5", model.W[4])
+	}
+	replacement[4] = 999
+	if model.W[4] == 999 {
+		t.Error("SetParameters aliased the input slice")
+	}
+
+	items := []WeightedFSRSItem{
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 0}, {Rating: 3, DeltaT: 5}}}, Weight: 1},
+		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 3}}}, Weight: 0.7},
+	}
+
+	states := model.ForwardBatch(items)
+	if len(states) != len(items) {
+		t.Fatalf("ForwardBatch length = %d, want %d", len(states), len(items))
+	}
+	for i, item := range items {
+		if want := model.Forward(item.Item); states[i] != want {
+			t.Errorf("ForwardBatch[%d] = %+v, want %+v", i, states[i], want)
+		}
+	}
+
+	predictions := model.PredictRetrievabilityBatch(items)
+	if len(predictions) != len(items) {
+		t.Fatalf("PredictRetrievabilityBatch length = %d, want %d", len(predictions), len(items))
+	}
+	for i, item := range items {
+		if want := model.PredictRetrievability(item.Item); predictions[i] != want {
+			t.Errorf("PredictRetrievabilityBatch[%d] = %v, want %v", i, predictions[i], want)
+		}
+	}
+
+	// Empty and single-review items score 0 instead of panicking.
+	if got := model.PredictRetrievability(FSRSItem{}); got != 0 {
+		t.Errorf("PredictRetrievability(empty) = %v, want 0", got)
+	}
+	single := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 5}}}
+	if got := model.PredictRetrievability(single); got != 0 {
+		t.Errorf("PredictRetrievability(single review) = %v, want 0", got)
+	}
+
+	// Parameter slices must have exactly NumParams entries: shorter slices
+	// are not zero-padded and longer ones are not silently truncated.
+	mustPanicModel := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s: expected panic", name)
+			}
+		}()
+		fn()
+	}
+	mustPanicModel("NewModelFromSlice short", func() { _ = NewModelFromSlice(make([]float64, NumParams-1)) })
+	mustPanicModel("NewModelFromSlice long", func() { _ = NewModelFromSlice(make([]float64, NumParams+1)) })
+	mustPanicModel("SetParameters short", func() { model.SetParameters(make([]float64, NumParams-1)) })
+	mustPanicModel("SetParameters long", func() { model.SetParameters(make([]float64, NumParams+1)) })
 }
 
 func TestDefaultTrainingConfig(t *testing.T) {
