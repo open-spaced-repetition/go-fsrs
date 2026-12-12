@@ -12,8 +12,9 @@ import "math"
 // only serves unclipped public-API inputs.
 
 const (
-	// ln2Hi is ln(2) with the low 32 mantissa bits zeroed; ln2Lo is the
-	// remainder (ln2Hi + ln2Lo == ln(2) to the last bit).
+	// ln2Hi is ln(2) truncated to 32 significant bits (low 21 mantissa
+	// bits zeroed); ln2Lo is the remainder (ln2Hi + ln2Lo == ln(2) to
+	// the last bit).
 	ln2Hi = 0.6931471803691238
 	ln2Lo = 1.9082149292705877e-10
 	log2e = 1.4426950408889634
