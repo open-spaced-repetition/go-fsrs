@@ -143,6 +143,19 @@ func curveForward(p *runtimeParams, t, s float64) curveCache {
 		t = 0
 	}
 	s = clampFloat(s, SMin, SMax)
+	if t == 0 {
+		// Log(1) == 0 and Exp(0) == 1 exactly; skip both transcendentals
+		// on same-day steps.
+		return curveCache{
+			t:              t,
+			s:              s,
+			decay:          p.decay,
+			factor:         p.factor,
+			base:           1,
+			lnBase:         0,
+			retrievability: 1,
+		}
+	}
 	base := t/s*p.factor + 1.0
 	lnBase := math.Log(base)
 	return curveCache{
@@ -454,8 +467,9 @@ func backwardDifficulty(p *runtimeParams, c *stepCache, gOut float64, gw []float
 }
 
 // backwardInit differentiates the first-review initialization branch.
-func backwardInit(p *runtimeParams, rating int, gS, gD float64, gw []float64) {
+func backwardInit(p *runtimeParams, c *stepCache, gS, gD float64, gw []float64) {
 	w := &p.w
+	rating := c.initRating
 
 	// max(W[rating-1], 0.1) has a zero gradient below the floor.
 	if w[rating-1] >= 0.1 {
@@ -463,7 +477,9 @@ func backwardInit(p *runtimeParams, rating int, gS, gD float64, gw []float64) {
 	}
 
 	offset := float64(rating - 1)
-	rawD := initialDifficultyRaw(w, rating)
+	// The forward init branch already computed rawD into the cache;
+	// reuse it instead of recomputing (identical value, saves an Exp).
+	rawD := c.meanPreClampD
 	gRawD := gD * clampGrad(rawD, DMin, DMax)
 	if gRawD != 0 {
 		addGrad(gw, 4, gRawD)
@@ -480,7 +496,7 @@ func stepBackward(p *runtimeParams, c *stepCache, gOutS, gOutD, gRExtra float64,
 	gR := gRExtra
 
 	if c.initSelected {
-		backwardInit(p, c.initRating, gPreS, gPreD, gw)
+		backwardInit(p, c, gPreS, gPreD, gw)
 	} else {
 		if c.useShort {
 			gLastS += backwardShort(p, c, gPreS, gw)
