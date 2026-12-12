@@ -83,6 +83,9 @@ func (f *FSRS) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOpt
 }
 
 func (f *FSRS) handleManualRating(card Card, state State, reviewed time.Time, stability, difficulty float64, due time.Time) (SchedulingInfo, error) {
+	if !isValidState(state) {
+		return SchedulingInfo{}, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid card state: %d", state)}
+	}
 	if state == New {
 		effectiveDue := reviewed
 		if !due.IsZero() {

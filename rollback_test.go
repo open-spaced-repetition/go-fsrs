@@ -312,3 +312,24 @@ func TestRollback(t *testing.T) {
 		}
 	})
 }
+
+func TestRollbackInvalidLogStateReturnsError(t *testing.T) {
+	fsrs := NewFSRS(DefaultParam())
+	card := NewCard()
+
+	for _, state := range []State{State(42), State(-1)} {
+		log := ReviewLog{Rating: Good, State: state}
+		got, err := fsrs.Rollback(card, log)
+		if err == nil {
+			t.Errorf("state=%d: expected error, got card %+v", state, got)
+			continue
+		}
+		var fsrsErr *Error
+		if !errors.As(err, &fsrsErr) || fsrsErr.Code != ErrCodeInvalidInput {
+			t.Errorf("state=%d: expected ErrCodeInvalidInput, got %v", state, err)
+		}
+		if got != (Card{}) {
+			t.Errorf("state=%d: expected zero Card, got %+v", state, got)
+		}
+	}
+}

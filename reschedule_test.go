@@ -8,6 +8,23 @@ import (
 	"time"
 )
 
+func TestRescheduleManualInvalidStateReturnsError(t *testing.T) {
+	f := NewFSRS(DefaultParam())
+	reviewTime := time.Date(2024, 9, 13, 0, 0, 0, 0, time.UTC)
+	reviews := []ReviewHistory{
+		{Rating: Manual, Review: reviewTime, State: StatePtr(State(42)), Due: reviewTime.Add(7 * 24 * time.Hour)},
+	}
+
+	result, err := f.Reschedule(NewCard(), reviews, RescheduleOptions{})
+	if err == nil {
+		t.Fatalf("expected error for manual entry with invalid state, got %+v", result)
+	}
+	var fsrsErr *Error
+	if !errors.As(err, &fsrsErr) || fsrsErr.Code != ErrCodeInvalidInput {
+		t.Errorf("expected ErrCodeInvalidInput, got %v", err)
+	}
+}
+
 func TestReschedule(t *testing.T) {
 	p := DefaultParam()
 	f := NewFSRS(p)
