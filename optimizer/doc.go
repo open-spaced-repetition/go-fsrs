@@ -6,6 +6,15 @@
 // analytic gradient pass; numerical differentiation is only used by tests as
 // an oracle.
 //
+// Evaluation inside this package uses polynomial Exp/Log approximations
+// instead of bit-exact math.Exp/math.Log: Exp has relative error <= 1e-11
+// on [-64, 64] and Log has absolute error <= 1e-12*max(1, |log x|) on
+// [2^-64, 2^65), with exact math fallback outside those domains. The root
+// package remains exact. Comparing values between this package and the
+// root package should therefore use a scaled tolerance (tolerance *
+// max(1, |a|, |b|), with tolerance 1e-9 or looser), not exact float
+// equality.
+//
 // Each FSRSItem is a card prefix: the last review is the observation being
 // scored, and the preceding reviews are its history.
 //

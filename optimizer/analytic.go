@@ -56,7 +56,7 @@ func newRuntimeParams(w [NumParams]float64, enableShortTerm bool) runtimeParams 
 		expW8:              math.Exp(w[8]),
 		failureCeilDivisor: math.Exp(w[17] * w[18]),
 		easyD:              initialDifficultyRaw(&w, 4),
-		exp3W5:             math.Exp(3 * w[5]),
+		exp3W5:             expApprox(3 * w[5]),
 	}
 }
 
@@ -157,7 +157,7 @@ func curveForward(p *runtimeParams, t, s float64) curveCache {
 		}
 	}
 	base := t/s*p.factor + 1.0
-	lnBase := math.Log(base)
+	lnBase := logApprox(base)
 	return curveCache{
 		t:              t,
 		s:              s,
@@ -165,7 +165,7 @@ func curveForward(p *runtimeParams, t, s float64) curveCache {
 		factor:         p.factor,
 		base:           base,
 		lnBase:         lnBase,
-		retrievability: math.Exp(p.decay * lnBase),
+		retrievability: expApprox(p.decay * lnBase),
 	}
 }
 
@@ -267,8 +267,8 @@ func stepForward(p *runtimeParams, state MemoryState, deltaT float64, rating int
 
 	var newS float64
 	if cache.useShort {
-		cache.lnS = math.Log(lastS)
-		cache.shortRaw = math.Exp(w[17]*(ratingF-3+w[18])) * math.Exp(-w[19]*cache.lnS)
+		cache.lnS = logApprox(lastS)
+		cache.shortRaw = expApprox(w[17]*(ratingF-3+w[18])) * expApprox(-w[19]*cache.lnS)
 		cache.shortRawActive = !(rating >= 2 && cache.shortRaw < 1)
 		cache.shortValue = cache.shortRaw
 		if rating >= 2 && cache.shortValue < 1 {
@@ -276,14 +276,17 @@ func stepForward(p *runtimeParams, state MemoryState, deltaT float64, rating int
 		}
 		newS = lastS * cache.shortValue
 	} else if cache.useFailure {
-		cache.lnD = math.Log(lastD)
-		cache.failureDPow = math.Exp(-w[12] * cache.lnD)
-		cache.lnSPlus1 = math.Log(lastS + 1)
-		// failureBasePow keeps math.Pow: the (pow - 1) factor amplifies
-		// ulp differences from an `Exp(w[13]*ln(lastS+1))` rewrite when
-		// lastS is near SMin.
-		cache.failureBasePow = math.Pow(lastS+1, w[13])
-		cache.failureExpR = math.Exp((1 - r) * w[14])
+		cache.lnD = logApprox(lastD)
+		cache.failureDPow = expApprox(-w[12] * cache.lnD)
+		cache.lnSPlus1 = logApprox(lastS + 1)
+		// failureBasePow uses expApprox(w13*lnSPlus1); the (pow - 1)
+		// factor amplifies its error near SMin.
+		// TestFailureBasePowApproxCorner bounds pow relative error to
+		// <= 1e-9 at typical points, (pow - 1) relative error to
+		// <= 1e-6 at SMin with w13 = 0.5, and to <= 1e-5 at the
+		// SMin/w13 = 0.001 corner.
+		cache.failureBasePow = expApprox(w[13] * cache.lnSPlus1)
+		cache.failureExpR = expApprox((1 - r) * w[14])
 		cache.failureRaw = w[11] * cache.failureDPow * (cache.failureBasePow - 1) * cache.failureExpR
 		cache.failureCeil = lastS
 		if p.enableShortTerm {
@@ -303,9 +306,9 @@ func stepForward(p *runtimeParams, state MemoryState, deltaT float64, rating int
 		if rating == 4 {
 			easyBonus = w[16]
 		}
-		cache.lnS = math.Log(lastS)
-		cache.successPowS = math.Exp(-w[9] * cache.lnS)
-		cache.successExpR = math.Exp((1 - r) * w[10])
+		cache.lnS = logApprox(lastS)
+		cache.successPowS = expApprox(-w[9] * cache.lnS)
+		cache.successExpR = expApprox((1 - r) * w[10])
 		successInc := p.expW8 *
 			(11 - lastD) *
 			cache.successPowS *
@@ -483,7 +486,7 @@ func backwardInit(p *runtimeParams, c *stepCache, gS, gD float64, gw []float64) 
 	gRawD := gD * clampGrad(rawD, DMin, DMax)
 	if gRawD != 0 {
 		addGrad(gw, 4, gRawD)
-		addGrad(gw, 5, gRawD*(-offset*math.Exp(offset*w[5])))
+		addGrad(gw, 5, gRawD*(-offset*expApprox(offset*w[5])))
 	}
 }
 

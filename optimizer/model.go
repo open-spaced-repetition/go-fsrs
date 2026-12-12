@@ -48,6 +48,9 @@ func (m *Model) SetParameters(params []float64) {
 
 // PowerForgettingCurve calculates retrievability R given time t and stability s
 // R = (1 + factor * t/s)^decay
+//
+// The result uses the package's approximate Exp/Log evaluation (see the
+// package documentation on numerical accuracy).
 func (m *Model) PowerForgettingCurve(t, s float64) float64 {
 	p := newRuntimeParams(m.W, m.EnableShortTerm)
 	return curveForward(&p, t, s).retrievability
@@ -63,6 +66,9 @@ func (m *Model) InitStability(rating int) float64 {
 
 // InitDifficulty returns initial difficulty for a rating (1-4)
 // D0 = W[4] - exp(W[5] * (rating-1)) + 1
+//
+// InitDifficulty uses the package's approximate Exp evaluation (see the
+// package documentation on numerical accuracy).
 func (m *Model) InitDifficulty(rating int) float64 {
 	if rating < 1 || rating > 4 {
 		rating = 3 // Default to Good, matching InitStability.
@@ -71,7 +77,7 @@ func (m *Model) InitDifficulty(rating int) float64 {
 }
 
 func initialDifficultyRaw(w *[NumParams]float64, rating int) float64 {
-	return w[4] - math.Exp(w[5]*float64(rating-1)) + 1
+	return w[4] - expApprox(w[5]*float64(rating-1)) + 1
 }
 
 func zeroShortTermWeights(params []float64) {
@@ -84,6 +90,9 @@ func zeroShortTermWeights(params []float64) {
 }
 
 // Step performs one step of the memory state update.
+//
+// Step uses the package's approximate Exp/Log evaluation (see the package
+// documentation on numerical accuracy).
 func (m *Model) Step(deltaT float64, rating int, state MemoryState, isFirst bool) MemoryState {
 	nth := 1
 	if isFirst {
