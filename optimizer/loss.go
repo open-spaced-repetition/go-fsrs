@@ -22,11 +22,14 @@ const (
 // bceLoss computes one weighted BCE term with the shared probability clamp.
 func bceLoss(predicted, actual, weight float64) float64 {
 	p := clampFloat(predicted, minProbability, maxProbability)
-	return -(actual*math.Log(p) + (1-actual)*math.Log(1-p)) * weight
+	return -(actual*logApprox(p) + (1-actual)*logApprox(1-p)) * weight
 }
 
 // BCELoss computes Binary Cross Entropy loss
 // loss = -(y * log(p) + (1-y) * log(1-p)) * weight
+//
+// BCELoss uses the package's approximate Log evaluation (see the package
+// documentation on numerical accuracy).
 func BCELoss(predicted, actual, weights []float64, reduction ReductionType) float64 {
 	if len(predicted) != len(actual) {
 		panic(fmt.Sprintf("optimizer: BCELoss predicted/actual length mismatch: %d != %d", len(predicted), len(actual)))
@@ -218,7 +221,10 @@ func RMSE(predicted, actual []float64) float64 {
 	return math.Sqrt(sumSq / float64(len(predicted)))
 }
 
-// LogLoss computes average log loss (cross entropy)
+// LogLoss computes average log loss (cross entropy).
+//
+// LogLoss uses the package's approximate Log evaluation via BCELoss (see
+// the package documentation on numerical accuracy).
 func LogLoss(predicted, actual []float64) float64 {
 	if len(predicted) == 0 || len(predicted) != len(actual) {
 		return 0
