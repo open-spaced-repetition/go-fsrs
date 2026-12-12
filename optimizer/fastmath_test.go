@@ -110,6 +110,12 @@ func TestFailureBasePowApproxCorner(t *testing.T) {
 			if rel := math.Abs(got-want) / want; !(rel <= 1e-9) {
 				t.Errorf("pow(s=%v, w13=%v): relative error %v > 1e-9", s, w13, rel)
 			}
+			// Bit-exact wiring pin: reverting the call site to math.Pow
+			// changes these bits (Pow and the exp/log composition differ
+			// by ulps), so the fast-math wiring cannot silently revert.
+			if wantBits := math.Float64bits(expApprox(w13 * logApprox(s+1))); math.Float64bits(got) != wantBits {
+				t.Errorf("pow(s=%v, w13=%v): bits %#016x, want composition bits %#016x", s, w13, math.Float64bits(got), wantBits)
+			}
 		}
 	}
 	// SMin with a typical w13: (pow-1) relative error <= 1e-6.
@@ -125,13 +131,18 @@ func TestFailureBasePowApproxCorner(t *testing.T) {
 // TestFastMathGoldenBits pins exact output bits on representative inputs.
 // expApprox/logApprox evaluate with explicit math.FMA so results are
 // bit-identical across architectures; these goldens make that determinism
-// contract fail loudly if the evaluation ever stops being FMA-exact
-// (plain y*r+c would change bits on at least one architecture).
+// contract fail loudly if the evaluation ever stops being FMA-exact. The
+// exp samples include x=-63.9/-63.68, where unfused mul-add Horner
+// evaluation differs from FMA by 1 ulp, plus both domain endpoints +/-64
+// (guard-boundary mutants fall back to exact math.Exp bits).
 func TestFastMathGoldenBits(t *testing.T) {
 	expCases := []struct {
 		x    float64
 		bits uint64
 	}{
+		{-64, 0x3a2969d47321e4e1},
+		{-63.9, 0x3a2c160dd1d95915},
+		{-63.68, 0x3a317fadf268cce7},
 		{-24, 0x3dc4c1078fe92260},
 		{-8.4, 0x3f2d794b9b487529},
 		{-1, 0x3fd78b56362cf12b},
@@ -139,6 +150,7 @@ func TestFastMathGoldenBits(t *testing.T) {
 		{3.5, 0x40408ec721396bdb},
 		{11.9, 0x4101fa15007e1e70},
 		{12, 0x4103de1654d37c95},
+		{64, 0x45b425982cf597c2},
 	}
 	for _, c := range expCases {
 		if got := math.Float64bits(expApprox(c.x)); got != c.bits {
@@ -155,6 +167,7 @@ func TestFastMathGoldenBits(t *testing.T) {
 		{10, 0x40026bb1bbb55514},
 		{36501, 0x4025029bcdb2e755},
 		{3e19, 0x40466c8262bcbd22},
+		{math.Ldexp(1.5, -64), 0xc045fa5cb720baba},
 		{math.Ldexp(1, -64), 0xc0462e42fefa39ef},
 		{math.Ldexp(1.5, 64), 0x4046622946d3b924},
 	}
