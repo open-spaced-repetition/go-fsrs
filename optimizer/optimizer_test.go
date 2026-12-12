@@ -3,12 +3,14 @@ package optimizer
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
+// Helper function to check approximate equality
 func approxEqual(a, b, tolerance float64) bool {
 	return math.Abs(a-b) < tolerance
 }
@@ -1059,6 +1061,166 @@ func TestInitializationUsesDefaultDecay(t *testing.T) {
 	}
 }
 
+func TestComputeParametersShortTermDisabledZeroesWeights(t *testing.T) {
+	items := []FSRSItem{
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}},
+		{Reviews: []FSRSReview{{Rating: 2, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 3, DeltaT: 5}, {Rating: 4, DeltaT: 10}}},
+	}
+
+	result, err := ComputeParameters(trainingInput(items, false))
+	if err != nil {
+		t.Fatalf("ComputeParameters: %v", err)
+	}
+	for _, index := range []int{17, 18, 19} {
+		if result.Parameters[index] != 0 {
+			t.Errorf("W[%d] = %v, want 0 when short-term is disabled", index, result.Parameters[index])
+		}
+	}
+
+	// Filtered-empty return: a >=64-train fixture whose sequence-length
+	// filter (MaxSeqLen=1) empties the set still zeroes W[17:20] on the
+	// initialized-params return.
+	filteredInput := trainingInput(generateSyntheticData(500), false)
+	filteredInput.Config.MaxSeqLen = 1
+	filteredResult, err := ComputeParameters(filteredInput)
+	if err != nil {
+		t.Fatalf("ComputeParameters filtered-empty: %v", err)
+	}
+	if filteredResult.TrainingInfo != nil {
+		t.Fatal("TrainingInfo non-nil, want the filtered-empty return")
+	}
+	if filteredResult.Metrics != nil {
+		t.Error("Metrics non-nil, want nil on the filtered-empty return")
+	}
+	// The return carries the initialized params (initialized S0, not
+	// defaults), with the short-term block zeroed.
+	filtItems := generateSyntheticData(500)
+	filtInit, filtTrain := PrepareTrainingData(filtItems)
+	filtS0, _, err := InitializeStabilityParameters(filtInit, CalculateAverageRecall(append(append([]FSRSItem(nil), filtInit...), filtTrain...)))
+	if err != nil {
+		t.Fatalf("InitializeStabilityParameters filtered-empty fixture: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(filteredResult.Parameters[i], filtS0[i], 1e-9) {
+			t.Errorf("filtered-empty Parameters[%d] = %v, want initialized S0 %v", i, filteredResult.Parameters[i], filtS0[i])
+		}
+		if !approxEqual(filteredResult.InitialStability[i], filtS0[i], 1e-9) {
+			t.Errorf("filtered-empty InitialStability[%d] = %v, want initialized S0 %v", i, filteredResult.InitialStability[i], filtS0[i])
+		}
+	}
+	for i := 4; i < NumParams; i++ {
+		want := defaultParameters[i]
+		if i >= 17 && i < 20 {
+			want = 0
+		}
+		if !approxEqual(filteredResult.Parameters[i], want, 1e-12) {
+			t.Errorf("filtered-empty Parameters[%d] = %v, want %v", i, filteredResult.Parameters[i], want)
+		}
+	}
+	for _, index := range []int{17, 18, 19} {
+		if filteredResult.Parameters[index] != 0 {
+			t.Errorf("filtered-empty W[%d] = %v, want 0 when short-term is disabled", index, filteredResult.Parameters[index])
+		}
+	}
+
+	// Enabled counterpart: the same filtered-empty return with
+	// short-term enabled keeps the default W[17:20] (not zeroed).
+	filteredEnabledInput := trainingInput(generateSyntheticData(500), true)
+	filteredEnabledInput.Config.MaxSeqLen = 1
+	filteredEnabledResult, err := ComputeParameters(filteredEnabledInput)
+	if err != nil {
+		t.Fatalf("ComputeParameters filtered-empty enabled: %v", err)
+	}
+	if filteredEnabledResult.TrainingInfo != nil {
+		t.Fatal("enabled filtered-empty: TrainingInfo non-nil, want the filtered-empty return")
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(filteredEnabledResult.Parameters[i], filtS0[i], 1e-9) {
+			t.Errorf("enabled filtered-empty Parameters[%d] = %v, want initialized S0 %v", i, filteredEnabledResult.Parameters[i], filtS0[i])
+		}
+	}
+	for _, index := range []int{17, 18, 19} {
+		if !approxEqual(filteredEnabledResult.Parameters[index], defaultParameters[index], 1e-12) {
+			t.Errorf("enabled filtered-empty W[%d] = %v, want default %v (not zeroed)", index, filteredEnabledResult.Parameters[index], defaultParameters[index])
+		}
+	}
+
+	// Exactly one retained item must still take the trained return
+	// (the filtered-empty check is == 0, not <= 1): 99 items filtered
+	// out by MaxSeqLen=3, one len-3 item retained.
+	oneRetained := make([]FSRSItem, 0, 100)
+	for i := 0; i < 99; i++ {
+		oneRetained = append(oneRetained, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}, {Rating: 4, DeltaT: 2}}})
+	}
+	oneRetained = append(oneRetained, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}})
+	oneInput := trainingInput(oneRetained, false)
+	oneInput.Config.MaxSeqLen = 3
+	oneResult, err := ComputeParameters(oneInput)
+	if err != nil {
+		t.Fatalf("ComputeParameters exactly-one-retained: %v", err)
+	}
+	if oneResult.TrainingInfo == nil {
+		t.Error("exactly-one-retained: TrainingInfo nil, want the trained return")
+	}
+	if oneResult.Metrics == nil {
+		t.Error("exactly-one-retained: Metrics nil, want the trained return")
+	}
+	for _, index := range []int{17, 18, 19} {
+		if oneResult.Parameters[index] != 0 {
+			t.Errorf("exactly-one-retained W[%d] = %v, want 0 when short-term is disabled", index, oneResult.Parameters[index])
+		}
+	}
+}
+
+func TestComputeParametersTrainedShortTermDisabledZeroesWeights(t *testing.T) {
+	items := generateSyntheticData(1000)
+
+	result, err := ComputeParameters(trainingInput(items, false))
+	if err != nil {
+		t.Fatalf("ComputeParameters: %v", err)
+	}
+	for _, index := range []int{17, 18, 19} {
+		if result.Parameters[index] != 0 {
+			t.Errorf("W[%d] = %v, want 0 on the trained path when short-term is disabled", index, result.Parameters[index])
+		}
+	}
+
+	// Trained disabled path with same-day Again reviews must evaluate
+	// metrics on the long-term branch (model.EnableShortTerm=false at
+	// the final Evaluate), pinning the exact values.
+	sameDayItem := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 5}, {Rating: 1, DeltaT: 0}, {Rating: 3, DeltaT: 3}}}
+	sameDayAlt := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 5}, {Rating: 1, DeltaT: 0}, {Rating: 4, DeltaT: 3}}}
+	sameDayItems := make([]FSRSItem, 0, 400)
+	for i := 0; i < 200; i++ {
+		sameDayItems = append(sameDayItems, sameDayItem, sameDayAlt)
+	}
+	sameDayResult, err := ComputeParameters(trainingInput(sameDayItems, false))
+	if err != nil {
+		t.Fatalf("ComputeParameters trained disabled same-day: %v", err)
+	}
+	if sameDayResult.TrainingInfo == nil {
+		t.Fatal("TrainingInfo nil, want the trained path")
+	}
+	if sameDayResult.Metrics == nil {
+		t.Fatal("Metrics nil, want trained disabled metrics")
+	}
+	for _, index := range []int{17, 18, 19} {
+		if sameDayResult.Parameters[index] != 0 {
+			t.Errorf("trained disabled same-day W[%d] = %v, want 0", index, sameDayResult.Parameters[index])
+		}
+	}
+	if !approxEqual(sameDayResult.Metrics.LogLoss, 0.084527344107719754, 1e-9) {
+		t.Errorf("trained disabled Metrics.LogLoss = %.17g, want pinned 0.084527344107719754 (long-term path)", sameDayResult.Metrics.LogLoss)
+	}
+	if !approxEqual(sameDayResult.Metrics.RMSE, 0.081053472739550145, 1e-9) {
+		t.Errorf("trained disabled Metrics.RMSE = %.17g, want pinned 0.081053472739550145", sameDayResult.Metrics.RMSE)
+	}
+	if !approxEqual(sameDayResult.Metrics.RMSEBins, 0.08105347273954866, 1e-9) {
+		t.Errorf("trained disabled Metrics.RMSEBins = %.17g, want pinned 0.08105347273954866", sameDayResult.Metrics.RMSEBins)
+	}
+}
+
 func TestTrainFreezesShortTermWeights(t *testing.T) {
 	items := []WeightedFSRSItem{
 		{Item: FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}}, Weight: 1},
@@ -1406,6 +1568,14 @@ func TestL2Regularization(t *testing.T) {
 
 // ============== Integration Tests ==============
 
+// trainingInput builds a ComputeParametersInput with a default config
+// carrying the given short-term flag.
+func trainingInput(items []FSRSItem, enableShortTerm bool) ComputeParametersInput {
+	config := DefaultTrainingConfig()
+	config.EnableShortTerm = enableShortTerm
+	return ComputeParametersInput{TrainSet: items, Config: &config}
+}
+
 // generateSyntheticData creates synthetic review data for testing
 func generateSyntheticData(numCards int) []FSRSItem {
 	items := make([]FSRSItem, 0, numCards*3)
@@ -1449,6 +1619,48 @@ func generateSyntheticData(numCards int) []FSRSItem {
 	}
 
 	return items
+}
+
+func TestComputeParametersProgressUsesInitialStability(t *testing.T) {
+	items := generateSyntheticData(1000)
+
+	initItems, trainItems := PrepareTrainingData(items)
+	t.Logf("prepared %d init items and %d train items", len(initItems), len(trainItems))
+	allItems := append(append([]FSRSItem(nil), initItems...), trainItems...)
+	avgRecall := CalculateAverageRecall(allItems)
+	initialS0, _, err := InitializeStabilityParameters(initItems, avgRecall)
+	if err != nil {
+		t.Fatalf("InitializeStabilityParameters: %v", err)
+	}
+
+	config := DefaultTrainingConfig()
+	config.FreezeInitialStability = true
+
+	progressCalls := 0
+	result, err := ComputeParameters(ComputeParametersInput{
+		TrainSet: items,
+		Config:   &config,
+		ProgressFunc: func(current, total int) {
+			progressCalls++
+		},
+	})
+	if err != nil {
+		t.Fatalf("ComputeParameters: %v", err)
+	}
+	if progressCalls == 0 {
+		t.Fatal("progress callback was never called")
+	}
+
+	expected := make([]float64, NumParams)
+	copy(expected, defaultParameters[:])
+	copy(expected[:4], initialS0[:])
+	expected = ClipParameters(expected, 1, true)
+
+	for i := 0; i < 4; i++ {
+		if !approxEqual(result.Parameters[i], expected[i], 1e-9) {
+			t.Errorf("S0[%d] = %v, want the clipped initialized value %v", i, result.Parameters[i], expected[i])
+		}
+	}
 }
 
 func TestTrainImprovesOverDefault(t *testing.T) {
@@ -1802,6 +2014,681 @@ func TestTrainWithInitialStability(t *testing.T) {
 	}
 }
 
+func TestComputeParametersMinimalData(t *testing.T) {
+	// Test with minimal data - should return defaults
+	items := []FSRSItem{
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 4, DeltaT: 2}}},
+	}
+
+	result, err := ComputeParameters(trainingInput(items, true))
+
+	if err != nil {
+		t.Fatalf("ComputeParameters failed: %v", err)
+	}
+
+	if result == nil {
+		t.Fatal("Result is nil")
+	}
+
+	// With minimal data, should return valid parameters
+	if len(result.Parameters) != NumParams {
+		t.Errorf("Expected %d parameters, got %d", NumParams, len(result.Parameters))
+	}
+	for i := range result.Parameters {
+		if !approxEqual(result.Parameters[i], defaultParameters[i], 1e-12) {
+			t.Errorf("minimal-data W[%d] = %v, want default %v", i, result.Parameters[i], defaultParameters[i])
+		}
+	}
+	if result.TrainingInfo != nil {
+		t.Error("TrainingInfo should be nil on the minimal-data path")
+	}
+	if result.Metrics != nil {
+		t.Error("Metrics should be nil on the minimal-data path")
+	}
+	for i := 0; i < 4; i++ {
+		if result.InitialStability[i] != defaultParameters[i] {
+			t.Errorf("minimal-data InitialStability[%d] = %v, want default %v", i, result.InitialStability[i], defaultParameters[i])
+		}
+	}
+
+	// The enabled <8 return copies the defaults: mutating the result
+	// must not corrupt defaultParameters or a second call.
+	wantFirst := defaultParameters[0]
+	result.Parameters[0] = 999
+	if defaultParameters[0] != wantFirst {
+		t.Errorf("defaultParameters[0] = %v after mutating result, want unchanged %v (aliased copy)", defaultParameters[0], wantFirst)
+	}
+	secondResult, err := ComputeParameters(trainingInput(items, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters minimal second call: %v", err)
+	}
+	if secondResult.Parameters[0] != wantFirst {
+		t.Errorf("second minimal-data call Parameters[0] = %v, want unchanged %v", secondResult.Parameters[0], wantFirst)
+	}
+}
+
+func TestComputeParametersSufficientData(t *testing.T) {
+	// Generate enough data for full training: 500 synthetic cards leave
+	// 167 prepared training items (>= 64), so the full training path runs.
+	items := generateSyntheticData(500)
+
+	result, err := ComputeParameters(trainingInput(items, true))
+
+	if err != nil {
+		t.Fatalf("ComputeParameters failed: %v", err)
+	}
+
+	if result == nil {
+		t.Fatal("Result is nil")
+	}
+	if result.TrainingInfo == nil {
+		t.Fatal("TrainingInfo is nil, want the full-training path")
+	}
+	if result.Metrics == nil {
+		t.Fatal("Metrics is nil, want the full-training path")
+	}
+
+	// Check parameters
+	if len(result.Parameters) != NumParams {
+		t.Errorf("Expected %d parameters, got %d", NumParams, len(result.Parameters))
+	}
+	trained := false
+	for i := range result.Parameters {
+		if result.Parameters[i] != defaultParameters[i] {
+			trained = true
+			break
+		}
+	}
+	if !trained {
+		t.Error("parameters equal defaults, want trained values")
+	}
+
+	// Validate parameters
+	err = ValidateParameters(result.Parameters)
+	if err != nil {
+		t.Errorf("Parameters validation failed: %v", err)
+	}
+
+	// S0 should be ordered
+	for i := 1; i < 4; i++ {
+		if result.Parameters[i] < result.Parameters[i-1] {
+			t.Errorf("S0 not ordered: S0[%d]=%f < S0[%d]=%f",
+				i, result.Parameters[i], i-1, result.Parameters[i-1])
+		}
+	}
+
+	// Full-path metrics pinned by value (not just non-nil): evaluating a
+	// zero/default model or the init items instead would move these.
+	if result.Metrics == nil {
+		t.Fatal("Metrics is nil, want pinned full-path metrics")
+	}
+	// Tolerance 1e-9 (not 1e-12): trained metrics diverge ~1e-10 between
+	// amd64 and arm64 (FMA) on macOS CI; the mutants these pins guard
+	// (zero/defaults-model metrics) move values by far more.
+	if !approxEqual(result.Metrics.LogLoss, 0.46183389302343902, 1e-9) {
+		t.Errorf("Metrics.LogLoss = %.17g, want pinned 0.46183389302343902", result.Metrics.LogLoss)
+	}
+	if !approxEqual(result.Metrics.RMSE, 0.35166989053170011, 1e-9) {
+		t.Errorf("Metrics.RMSE = %.17g, want pinned 0.35166989053170011", result.Metrics.RMSE)
+	}
+	if !approxEqual(result.Metrics.RMSEBins, 0.22860098903838427, 1e-9) {
+		t.Errorf("Metrics.RMSEBins = %.17g, want pinned 0.22860098903838427", result.Metrics.RMSEBins)
+	}
+
+	// InitialStability carries the initialized S0 on the full path.
+	suffInit, suffTrain := PrepareTrainingData(items)
+	suffS0, _, err := InitializeStabilityParameters(suffInit, CalculateAverageRecall(append(append([]FSRSItem(nil), suffInit...), suffTrain...)))
+	if err != nil {
+		t.Fatalf("InitializeStabilityParameters sufficient: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(result.InitialStability[i], suffS0[i], 1e-9) {
+			t.Errorf("InitialStability[%d] = %v, want initialized %v", i, result.InitialStability[i], suffS0[i])
+		}
+	}
+
+	// A non-nil config with MaxSeqLen=0 (all other fields zero) must get
+	// the documented 0->64 default before filtering, so training still
+	// runs instead of silently returning untrained initialized params.
+	zeroMaxInput := ComputeParametersInput{TrainSet: items, Config: &TrainingConfig{EnableShortTerm: true}}
+	zeroMaxResult, err := ComputeParameters(zeroMaxInput)
+	if err != nil {
+		t.Fatalf("ComputeParameters MaxSeqLen=0 config: %v", err)
+	}
+	if zeroMaxResult.TrainingInfo == nil {
+		t.Error("MaxSeqLen=0 config: TrainingInfo nil, want trained (0 must default to 64 before filtering)")
+	}
+	if zeroMaxResult.Metrics == nil {
+		t.Error("MaxSeqLen=0 config: Metrics nil, want trained")
+	}
+
+	// MaxSeqLen=0 must default to exactly 64 (not 512), and the as-is
+	// zero Gamma/Seed must be kept: with >64-review items in the set,
+	// the result must match an explicit MaxSeqLen=64/Gamma=0 run.
+	longReviews := make([]FSRSReview, 100)
+	longReviews[0] = FSRSReview{Rating: 3, DeltaT: 0}
+	for i := 1; i < len(longReviews); i++ {
+		longReviews[i] = FSRSReview{Rating: 3, DeltaT: 1}
+	}
+	mixedLenItems := make([]FSRSItem, 0, 100)
+	for i := 0; i < 70; i++ {
+		mixedLenItems = append(mixedLenItems, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}})
+	}
+	for i := 0; i < 30; i++ {
+		mixedLenItems = append(mixedLenItems, FSRSItem{Reviews: longReviews})
+	}
+	zeroCfg := &TrainingConfig{EnableShortTerm: true}
+	explicitCfg := &TrainingConfig{EnableShortTerm: true, MaxSeqLen: 64}
+	zeroRun, err := ComputeParameters(ComputeParametersInput{TrainSet: mixedLenItems, Config: zeroCfg})
+	if err != nil {
+		t.Fatalf("ComputeParameters mixed-length zero MaxSeqLen: %v", err)
+	}
+	explicitRun, err := ComputeParameters(ComputeParametersInput{TrainSet: mixedLenItems, Config: explicitCfg})
+	if err != nil {
+		t.Fatalf("ComputeParameters mixed-length explicit 64: %v", err)
+	}
+	if zeroRun.TrainingInfo == nil || explicitRun.TrainingInfo == nil {
+		t.Fatal("mixed-length runs did not train (want the 70 short items to train)")
+	}
+	for i := range zeroRun.Parameters {
+		if !approxEqual(zeroRun.Parameters[i], explicitRun.Parameters[i], 1e-12) {
+			t.Errorf("MaxSeqLen=0 W[%d] = %v, want explicit-64 result %v", i, zeroRun.Parameters[i], explicitRun.Parameters[i])
+		}
+	}
+	if !approxEqual(zeroRun.Metrics.LogLoss, explicitRun.Metrics.LogLoss, 1e-12) {
+		t.Errorf("MaxSeqLen=0 LogLoss = %.17g, want explicit-64 %.17g", zeroRun.Metrics.LogLoss, explicitRun.Metrics.LogLoss)
+	}
+
+	// Absolute pin for the explicit-64 run: recency weighting must
+	// happen before MaxSeqLen filtering (swapping the order reweights
+	// the retained items and moves these values).
+	if !approxEqual(explicitRun.Metrics.LogLoss, 0.025411447910342392, 1e-9) {
+		t.Errorf("explicit-64 LogLoss = %.17g, want pinned 0.025411447910342392", explicitRun.Metrics.LogLoss)
+	}
+	if !approxEqual(explicitRun.Metrics.RMSE, 0.029760084671121432, 1e-9) {
+		t.Errorf("explicit-64 RMSE = %.17g, want pinned 0.029760084671121432", explicitRun.Metrics.RMSE)
+	}
+	if !approxEqual(explicitRun.Metrics.RMSEBins, 0.025152081242380282, 1e-9) {
+		t.Errorf("explicit-64 RMSEBins = %.17g, want pinned 0.025152081242380282", explicitRun.Metrics.RMSEBins)
+	}
+
+	// Order pin: recency weighting runs BEFORE MaxSeqLen filtering, so
+	// filtering first (recomputing recency weights over only the
+	// retained items) moves these values on a varied fixture with
+	// >64-review items at the end (most-recent positions).
+	variedItems := generateSyntheticData(500)
+	for k := 0; k < 50; k++ {
+		longReviews := make([]FSRSReview, 100)
+		longReviews[0] = FSRSReview{Rating: uint32(k%4 + 1), DeltaT: 0}
+		longReviews[1] = FSRSReview{Rating: 3, DeltaT: uint32(10 + k)}
+		for i := 2; i < len(longReviews); i++ {
+			longReviews[i] = FSRSReview{Rating: 3, DeltaT: 1}
+		}
+		variedItems = append(variedItems, FSRSItem{Reviews: longReviews})
+	}
+	variedRun, err := ComputeParameters(ComputeParametersInput{TrainSet: variedItems, Config: &TrainingConfig{EnableShortTerm: true, MaxSeqLen: 64}})
+	if err != nil {
+		t.Fatalf("ComputeParameters varied order pin: %v", err)
+	}
+	if variedRun.Metrics == nil {
+		t.Fatal("varied order pin Metrics nil, want trained")
+	}
+	if !approxEqual(variedRun.Metrics.LogLoss, 0.3834983838731052, 1e-9) {
+		t.Errorf("varied LogLoss = %.17g, want pinned 0.3834983838731052 (recency-before-filter order)", variedRun.Metrics.LogLoss)
+	}
+	if !approxEqual(variedRun.Metrics.RMSE, 0.32055272153756148, 1e-9) {
+		t.Errorf("varied RMSE = %.17g, want pinned 0.32055272153756148", variedRun.Metrics.RMSE)
+	}
+	if !approxEqual(variedRun.Metrics.RMSEBins, 0.20971282252639797, 1e-9) {
+		t.Errorf("varied RMSEBins = %.17g, want pinned 0.20971282252639797", variedRun.Metrics.RMSEBins)
+	}
+
+	// MaxSeqLen=64 boundary through ComputeParameters (0 -> 64 default):
+	// len==64 items are retained and train; len==65-only items are all
+	// filtered and take the initialized return.
+	mkLenItems := func(n, reviews int) []FSRSItem {
+		out := make([]FSRSItem, 0, n)
+		for i := 0; i < n; i++ {
+			rs := make([]FSRSReview, reviews)
+			rs[0] = FSRSReview{Rating: 3, DeltaT: 0}
+			for j := 1; j < reviews; j++ {
+				rs[j] = FSRSReview{Rating: 3, DeltaT: 1}
+			}
+			out = append(out, FSRSItem{Reviews: rs})
+		}
+		return out
+	}
+	len64Run, err := ComputeParameters(ComputeParametersInput{TrainSet: mkLenItems(64, 64), Config: &TrainingConfig{EnableShortTerm: true}})
+	if err != nil {
+		t.Fatalf("ComputeParameters len==64: %v", err)
+	}
+	if len64Run.TrainingInfo == nil {
+		t.Error("len==64 retained: TrainingInfo nil, want trained (64 must be retained)")
+	}
+	len65Run, err := ComputeParameters(ComputeParametersInput{TrainSet: mkLenItems(64, 65), Config: &TrainingConfig{EnableShortTerm: true}})
+	if err != nil {
+		t.Fatalf("ComputeParameters len==65: %v", err)
+	}
+	if len65Run.TrainingInfo != nil {
+		t.Error("len==65 only: TrainingInfo non-nil, want initialized-only (65 must be filtered at the 64 default)")
+	}
+	if len65Run.Metrics != nil {
+		t.Error("len==65 only: Metrics non-nil, want initialized-only")
+	}
+
+	// Same-day enabled fixtures: a custom NumRelearningSteps=2 must
+	// survive (not be forced to 1), and the final metrics must use the
+	// enabled short-term model.
+	mkSameDayBig := func() []FSRSItem {
+		a := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 5}, {Rating: 1, DeltaT: 0}, {Rating: 3, DeltaT: 3}}}
+		b := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 5}, {Rating: 1, DeltaT: 0}, {Rating: 4, DeltaT: 3}}}
+		big := make([]FSRSItem, 0, 400)
+		for i := 0; i < 200; i++ {
+			big = append(big, a, b)
+		}
+		return big
+	}
+	stepsInput := trainingInput(mkSameDayBig(), true)
+	stepsInput.Config.NumRelearningSteps = 2
+	stepsInput.Config.LearningRate = 2
+	stepsInput.Config.NumEpochs = 2
+	stepsRun, err := ComputeParameters(stepsInput)
+	if err != nil {
+		t.Fatalf("ComputeParameters steps=2 same-day: %v", err)
+	}
+	if !approxEqual(stepsRun.Parameters[18], 0.60045934919383137, 1e-9) {
+		t.Errorf("steps=2 W[18] = %.17g, want steps-2 ceiling 0.60045934919383137 (custom steps must survive)", stepsRun.Parameters[18])
+	}
+	enabledRun, err := ComputeParameters(trainingInput(mkSameDayBig(), true))
+	if err != nil {
+		t.Fatalf("ComputeParameters enabled same-day: %v", err)
+	}
+	if enabledRun.Metrics == nil {
+		t.Fatal("enabled same-day Metrics nil")
+	}
+	if !approxEqual(enabledRun.Metrics.LogLoss, 0.026218689970320053, 1e-9) {
+		t.Errorf("enabled same-day LogLoss = %.17g, want pinned 0.026218689970320053", enabledRun.Metrics.LogLoss)
+	}
+	if !approxEqual(enabledRun.Metrics.RMSE, 0.025877964405841818, 1e-9) {
+		t.Errorf("enabled same-day RMSE = %.17g, want pinned 0.025877964405841818", enabledRun.Metrics.RMSE)
+	}
+	if !approxEqual(enabledRun.Metrics.RMSEBins, 0.025877964405843557, 1e-9) {
+		t.Errorf("enabled same-day RMSEBins = %.17g, want pinned 0.025877964405843557", enabledRun.Metrics.RMSEBins)
+	}
+}
+
+func TestComputeParametersWithProgress(t *testing.T) {
+	// 500 synthetic cards leave 167 prepared training items, so training
+	// (and therefore progress reporting) is actually reached.
+	items := generateSyntheticData(500)
+
+	input := trainingInput(items, true)
+	input.Config.NumEpochs = 2
+	input.Config.BatchSize = 64
+	var calls [][2]int
+	input.ProgressFunc = func(current, total int) {
+		calls = append(calls, [2]int{current, total})
+	}
+	result, err := ComputeParameters(input)
+
+	if err != nil {
+		t.Fatalf("ComputeParameters failed: %v", err)
+	}
+
+	if result == nil {
+		t.Fatal("Result is nil")
+	}
+	if result.TrainingInfo == nil {
+		t.Fatal("TrainingInfo is nil, want the full-training path")
+	}
+
+	// Exact (current, total) sequence over 2 epochs: one call per batch,
+	// batches of 64, 64, 39 items; second-epoch currents are global
+	// (167 + processed), distinguishing Current() from ItemsProcessed.
+	wantCalls := [][2]int{{64, 334}, {128, 334}, {167, 334}, {231, 334}, {295, 334}, {334, 334}}
+	if len(calls) != len(wantCalls) {
+		t.Fatalf("progress calls = %v, want %v", calls, wantCalls)
+	}
+	for i := range wantCalls {
+		if calls[i] != wantCalls[i] {
+			t.Errorf("progress call %d = %v, want %v", i, calls[i], wantCalls[i])
+		}
+	}
+}
+
+func TestValidateParameters(t *testing.T) {
+	t.Run("valid parameters", func(t *testing.T) {
+		err := ValidateParameters(defaultParameters[:])
+		if err != nil {
+			t.Errorf("Default parameters should be valid: %v", err)
+		}
+	})
+
+	t.Run("valid exact upper bounds", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		// One-step ceilings: W17/W18 upper bound is 2.0, W19/W20 upper 0.8.
+		params[17], params[18], params[19], params[20] = 2.0, 2.0, 0.8, 0.8
+		if err := ValidateParameters(params); err != nil {
+			t.Errorf("values exactly at upper bounds should be valid, got %v", err)
+		}
+	})
+
+	t.Run("valid zero short-term block", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[17], params[18], params[19] = 0, 0, 0
+		if err := ValidateParameters(params); err != nil {
+			t.Errorf("fully zeroed W[17:20] should be valid (disabled contract), got %v", err)
+		}
+	})
+
+	t.Run("W19 zero alone invalid", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[19] = 0 // W17/W18 keep their non-zero defaults
+		if err := ValidateParameters(params); err == nil {
+			t.Error("W19=0 with non-zero W17/W18 should be rejected (below the 0.01 floor)")
+		}
+	})
+
+	t.Run("W18 and W19 zero, W17 default invalid", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[18], params[19] = 0, 0
+		if err := ValidateParameters(params); err == nil {
+			t.Error("W18=0/W19=0 with non-zero W17 should be rejected (not the all-zero contract)")
+		}
+	})
+
+	t.Run("W17 and W19 zero, W18 default invalid", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[17], params[19] = 0, 0
+		if err := ValidateParameters(params); err == nil {
+			t.Error("W17=0/W19=0 with non-zero W18 should be rejected (not the all-zero contract)")
+		}
+	})
+
+	t.Run("W17/W18 zero, W19 below floor invalid", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[17], params[18], params[19] = 0, 0, 0.005
+		if err := ValidateParameters(params); err == nil {
+			t.Error("W19=0.005 should be rejected (below the 0.01 floor, not the all-zero contract)")
+		}
+	})
+
+	t.Run("invalid count", func(t *testing.T) {
+		err := ValidateParameters([]float64{1, 2, 3})
+		if err == nil {
+			t.Error("Should fail with invalid parameter count")
+		}
+	})
+
+	t.Run("too many parameters", func(t *testing.T) {
+		params := append(GetDefaultParameters(), 0.5)
+		if err := ValidateParameters(params); err == nil {
+			t.Error("Should fail with 22 parameters (exact count required)")
+		}
+	})
+
+	t.Run("equal S0 neighbours valid", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[1], params[2], params[3] = params[0], params[0], params[0]
+		if err := ValidateParameters(params); err != nil {
+			t.Errorf("equal S0 neighbours should be valid, got %v", err)
+		}
+	})
+
+	t.Run("last S0 pair unordered invalid", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[3] = params[2] - 1
+		if err := ValidateParameters(params); err == nil {
+			t.Error("S0[3] < S0[2] should be rejected")
+		}
+	})
+
+	t.Run("NaN parameter", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[5] = math.NaN()
+		err := ValidateParameters(params)
+		if err == nil {
+			t.Error("Should fail with NaN parameter")
+		}
+	})
+
+	t.Run("unordered S0", func(t *testing.T) {
+		params := make([]float64, NumParams)
+		copy(params, defaultParameters[:])
+		params[0] = 10.0 // S0[0] > S0[1]
+		params[1] = 1.0
+		err := ValidateParameters(params)
+		if err == nil {
+			t.Error("Should fail with unordered S0")
+		}
+	})
+}
+
+func TestEvaluateParameters(t *testing.T) {
+	items := generateSyntheticData(50)
+
+	metrics, err := EvaluateParameters(defaultParameters[:], items)
+	if err != nil {
+		t.Fatalf("EvaluateParameters failed: %v", err)
+	}
+
+	if metrics == nil {
+		t.Fatal("Metrics is nil")
+	}
+
+	// LogLoss should be positive
+	if metrics.LogLoss < 0 {
+		t.Errorf("LogLoss should be >= 0, got %f", metrics.LogLoss)
+	}
+
+	// RMSE should be in [0, 1]
+	if metrics.RMSE < 0 || metrics.RMSE > 1 {
+		t.Errorf("RMSE should be in [0, 1], got %f", metrics.RMSE)
+	}
+
+	// Exact pins for this fixed fixture (defaults on 50 synthetic cards):
+	// a zero-returning computeMetrics, a missing sqrt, or a broken
+	// RMSEBins merge all move these values.
+	if !approxEqual(metrics.LogLoss, 0.43772456565717688, 1e-12) {
+		t.Errorf("LogLoss = %.17g, want pinned 0.43772456565717688", metrics.LogLoss)
+	}
+	if !approxEqual(metrics.RMSE, 0.36371833469707721, 1e-12) {
+		t.Errorf("RMSE = %.17g, want pinned 0.36371833469707721", metrics.RMSE)
+	}
+	if !approxEqual(metrics.RMSEBins, 0.36818854264465395, 1e-12) {
+		t.Errorf("RMSEBins = %.17g, want pinned 0.36818854264465395", metrics.RMSEBins)
+	}
+
+	// Short-term-disabled params (W17:20 all zero, the documented output
+	// contract) must evaluate on the long-term path: a same-day Again
+	// takes the failure branch, not the short-term branch.
+	zeroedParams := GetDefaultParameters()
+	zeroedParams[17], zeroedParams[18], zeroedParams[19] = 0, 0, 0
+	zeroedItems := []FSRSItem{
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 0}, {Rating: 3, DeltaT: 5}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 1, DeltaT: 0}, {Rating: 4, DeltaT: 3}}},
+	}
+	zeroedMetrics, err := EvaluateParameters(zeroedParams, zeroedItems)
+	if err != nil {
+		t.Fatalf("EvaluateParameters zeroed short-term: %v", err)
+	}
+	if !approxEqual(zeroedMetrics.LogLoss, 0.32601652168680562, 1e-12) {
+		t.Errorf("zeroed-params LogLoss = %.17g, want pinned 0.32601652168680562 (long-term path)", zeroedMetrics.LogLoss)
+	}
+	if !approxEqual(zeroedMetrics.RMSE, 0.27889466799488588, 1e-12) {
+		t.Errorf("zeroed-params RMSE = %.17g, want pinned 0.27889466799488588 (long-term path)", zeroedMetrics.RMSE)
+	}
+	if !approxEqual(zeroedMetrics.RMSEBins, 0.27889466799488588, 1e-12) {
+		t.Errorf("zeroed-params RMSEBins = %.17g, want pinned 0.27889466799488588 (long-term path)", zeroedMetrics.RMSEBins)
+	}
+
+	// A single zero (W17=0, W18/W19 at defaults) is NOT the disabled
+	// contract: evaluation stays on the short-term-enabled path.
+	singleZeroParams := GetDefaultParameters()
+	singleZeroParams[17] = 0
+	singleZeroMetrics, err := EvaluateParameters(singleZeroParams, zeroedItems)
+	if err != nil {
+		t.Fatalf("EvaluateParameters single-zero W17: %v", err)
+	}
+	if !approxEqual(singleZeroMetrics.LogLoss, 0.15654649018905259, 1e-12) {
+		t.Errorf("single-zero W17 LogLoss = %.17g, want pinned 0.15654649018905259 (short-term enabled)", singleZeroMetrics.LogLoss)
+	}
+	if !approxEqual(singleZeroMetrics.RMSE, 0.14621045085475909, 1e-12) {
+		t.Errorf("single-zero W17 RMSE = %.17g, want pinned 0.14621045085475909 (short-term enabled)", singleZeroMetrics.RMSE)
+	}
+
+	// W17=W18=0 with W19 at its default is valid but NOT the disabled
+	// contract: dropping the params[19]==0 conjunct would wrongly
+	// disable short-term. Metrics stay on the enabled path.
+	doubleZeroParams := GetDefaultParameters()
+	doubleZeroParams[17], doubleZeroParams[18] = 0, 0
+	doubleZeroMetrics, err := EvaluateParameters(doubleZeroParams, zeroedItems)
+	if err != nil {
+		t.Fatalf("EvaluateParameters double-zero W17/W18: %v", err)
+	}
+	if !approxEqual(doubleZeroMetrics.LogLoss, 0.15654649018905259, 1e-12) {
+		t.Errorf("double-zero W17/W18 LogLoss = %.17g, want pinned 0.15654649018905259 (short-term enabled)", doubleZeroMetrics.LogLoss)
+	}
+	if !approxEqual(doubleZeroMetrics.RMSE, 0.14621045085475909, 1e-12) {
+		t.Errorf("double-zero W17/W18 RMSE = %.17g, want pinned 0.14621045085475909 (short-term enabled)", doubleZeroMetrics.RMSE)
+	}
+}
+
+func TestGetDefaultParameters(t *testing.T) {
+	params := GetDefaultParameters()
+
+	if len(params) != NumParams {
+		t.Errorf("Expected %d parameters, got %d", NumParams, len(params))
+	}
+
+	for i := range params {
+		if params[i] != defaultParameters[i] {
+			t.Errorf("GetDefaultParameters()[%d] = %v, want default %v", i, params[i], defaultParameters[i])
+		}
+	}
+
+	// Should be a copy, not the original
+	params[0] = 999.0
+	if defaultParameters[0] == 999.0 {
+		t.Error("GetDefaultParameters should return a copy")
+	}
+}
+
+func TestGroupRevlogByCard(t *testing.T) {
+	entries := []RevlogEntry{
+		{CardID: 1, Rating: 3, DeltaDays: 0, ReviewTime: 1000},
+		{CardID: 1, Rating: 3, DeltaDays: 1, ReviewTime: 2000},
+		{CardID: 1, Rating: 4, DeltaDays: 3, ReviewTime: 3000},
+		{CardID: 2, Rating: 2, DeltaDays: 0, ReviewTime: 1000},
+		{CardID: 2, Rating: 3, DeltaDays: 2, ReviewTime: 2000},
+		{CardID: 2, Rating: 5, DeltaDays: 9, ReviewTime: 2500}, // out of range: skipped
+	}
+
+	items := GroupRevlogByCard(entries)
+
+	// Exact ordered output: cards ascending, one prefix item per review
+	// after the first, DeltaT from DeltaDays, rating 5 skipped.
+	wantRatings := [][]uint32{{3, 3}, {3, 3, 4}, {2, 3}}
+	wantDeltaTs := [][]uint32{{0, 1}, {0, 1, 3}, {0, 2}}
+	if len(items) != len(wantRatings) {
+		t.Fatalf("got %d items, want %d (%v)", len(items), len(wantRatings), items)
+	}
+	for i, want := range wantRatings {
+		if len(items[i].Reviews) != len(want) {
+			t.Fatalf("item %d: got %d reviews, want %d", i, len(items[i].Reviews), len(want))
+		}
+		for j, rating := range want {
+			if items[i].Reviews[j].Rating != rating {
+				t.Errorf("item %d review %d rating = %d, want %d", i, j, items[i].Reviews[j].Rating, rating)
+			}
+			if items[i].Reviews[j].DeltaT != wantDeltaTs[i][j] {
+				t.Errorf("item %d review %d DeltaT = %d, want %d (from DeltaDays)", i, j, items[i].Reviews[j].DeltaT, wantDeltaTs[i][j])
+			}
+		}
+	}
+
+	// Many cards inserted in descending CardID order: unordered map
+	// iteration cannot accidentally yield ascending order for 20 cards.
+	var manyEntries []RevlogEntry
+	for cardID := int64(20); cardID >= 1; cardID-- {
+		rating := uint32(cardID%4 + 1)
+		manyEntries = append(manyEntries,
+			RevlogEntry{CardID: cardID, Rating: rating, DeltaDays: 0, ReviewTime: cardID * 10},
+			RevlogEntry{CardID: cardID, Rating: 3, DeltaDays: 1, ReviewTime: cardID*10 + 1},
+		)
+	}
+	// Prefix independence: mutating/appending one item's reviews must
+	// not corrupt later prefixes (no shared backing array).
+	items[0].Reviews[0].Rating = 9
+	items[0].Reviews = append(items[0].Reviews, FSRSReview{Rating: 1, DeltaT: 99})
+	if len(items) > 1 && (items[1].Reviews[0].Rating != 3 || len(items[1].Reviews) != 3) {
+		t.Errorf("prefix independence violated: items[1] = %+v after mutating items[0]", items[1].Reviews)
+	}
+
+	// First retained review: DeltaT must be forced to 0 even when its
+	// DeltaDays is > 0 (e.g. after a skipped Manual row), so it is not
+	// counted as a long-term review.
+	firstItems := GroupRevlogByCard([]RevlogEntry{
+		{CardID: 9, Rating: 0, DeltaDays: 3, ReviewTime: 50},
+		{CardID: 9, Rating: 3, DeltaDays: 7, ReviewTime: 100},
+		{CardID: 9, Rating: 4, DeltaDays: 2, ReviewTime: 200},
+	})
+	if len(firstItems) != 1 {
+		t.Fatalf("first-retained: got %d items, want 1", len(firstItems))
+	}
+	if firstItems[0].Reviews[0].DeltaT != 0 {
+		t.Errorf("first-retained DeltaT = %d, want 0 (first review is never long-term)", firstItems[0].Reviews[0].DeltaT)
+	}
+	if got := firstItems[0].LongTermReviewCount(); got != 1 {
+		t.Errorf("first-retained LongTermReviewCount = %d, want 1 (only the second review)", got)
+	}
+	// The pre-first skipped days (3) must not leak into the second
+	// review: its DeltaT is exactly its own DeltaDays (2).
+	if got := firstItems[0].Reviews[1]; got.Rating != 4 || got.DeltaT != 2 {
+		t.Errorf("first-retained second review = (%d,%d), want (4,2)", got.Rating, got.DeltaT)
+	}
+
+	manyItems := GroupRevlogByCard(manyEntries)
+	if len(manyItems) != 20 {
+		t.Fatalf("many-cards: got %d items, want 20", len(manyItems))
+	}
+	for i, item := range manyItems {
+		wantRating := uint32((i+1)%4 + 1)
+		if len(item.Reviews) != 2 || item.Reviews[0].Rating != wantRating {
+			t.Errorf("many-cards item %d first rating = %d, want %d (ascending CardID %d)", i, item.Reviews[0].Rating, wantRating, i+1)
+		}
+	}
+}
+
+func TestComputeParametersRejectsInvalidRatings(t *testing.T) {
+	for _, rating := range []uint32{0, 5} {
+		t.Run(fmt.Sprintf("rating=%d", rating), func(t *testing.T) {
+			items := []FSRSItem{{Reviews: []FSRSReview{
+				{Rating: rating, DeltaT: 0},
+				{Rating: 3, DeltaT: 1},
+			}}}
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					t.Fatalf("ComputeParameters panicked for rating %d: %v", rating, recovered)
+				}
+			}()
+			if _, err := ComputeParameters(trainingInput(items, true)); err == nil {
+				t.Fatalf("expected an error for rating %d", rating)
+			}
+		})
+	}
+}
+
 func TestTrainRejectsInvalidRatings(t *testing.T) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -1865,6 +2752,7 @@ func TestTrainRejectsInvalidRatings(t *testing.T) {
 		}
 	}
 	expectTrainOK("weight at cap", []WeightedFSRSItem{{Item: validItem, Weight: 1_000_000}}, badConfig(func(c *TrainingConfig) { c.NumEpochs = 1 }))
+	expectTrainOK("weight zero boundary", []WeightedFSRSItem{{Item: validItem, Weight: 0}}, badConfig(func(c *TrainingConfig) { c.NumEpochs = 1 }))
 	expectTrainOK("LearningRate at cap", validItems, badConfig(func(c *TrainingConfig) {
 		c.NumEpochs = 1
 		c.LearningRate = 1_000_000
@@ -1898,9 +2786,261 @@ func TestTrainRejectsInvalidRatings(t *testing.T) {
 	}))
 
 	// An invalid rating beyond the first review is rejected (the loop
-	// must reach every review) through Train.
+	// must reach every review), both through Train and validateItems.
 	badSecond := FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 9, DeltaT: 1}}}
 	expectTrainErr("rating 9 at index 1", []WeightedFSRSItem{{Item: badSecond, Weight: 1}}, DefaultTrainingConfig())
+	if err := validateItems([]FSRSItem{validItem}); err != nil {
+		t.Errorf("validateItems(valid) = %v, want nil", err)
+	}
+	if err := validateItems([]FSRSItem{badSecond}); err == nil {
+		t.Error("validateItems with rating 9 at index 1: expected an error")
+	}
+
+	// The validators must reach every item, not just the first: a valid
+	// first item must not mask an invalid second item.
+	badItem := FSRSItem{Reviews: []FSRSReview{{Rating: 9, DeltaT: 0}, {Rating: 3, DeltaT: 1}}}
+	if err := validateItems([]FSRSItem{validItem, badItem}); err == nil {
+		t.Error("validateItems(valid, invalid): expected an error")
+	}
+	expectTrainErr("second item invalid rating", []WeightedFSRSItem{
+		{Item: validItem, Weight: 1},
+		{Item: badItem, Weight: 1},
+	}, DefaultTrainingConfig())
+}
+
+func TestComputeParametersWithEqualInitAndTrainCountsTrains(t *testing.T) {
+	items := make([]FSRSItem, 0, 200)
+	for i := 0; i < 100; i++ {
+		items = append(items, FSRSItem{Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0},
+			{Rating: 3, DeltaT: 1},
+		}})
+	}
+	for i := 0; i < 100; i++ {
+		items = append(items, FSRSItem{Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0},
+			{Rating: 3, DeltaT: 1},
+			{Rating: 4, DeltaT: 3},
+		}})
+	}
+
+	result, err := ComputeParameters(trainingInput(items, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters: %v", err)
+	}
+	if result.TrainingInfo == nil {
+		t.Error("equal init/train counts skipped training; TrainingInfo is nil")
+	}
+	if result.Metrics == nil {
+		t.Error("equal init/train counts skipped training; Metrics is nil")
+	}
+}
+
+func TestValidateParametersRejectsOutOfBoundsWeights(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		index int
+		value float64
+	}{
+		{name: "W5", index: 5, value: -1e9},
+		{name: "W16", index: 16, value: 0},
+		{name: "W20", index: 20, value: 0},
+		{name: "W5 over max", index: 5, value: 1e9},
+		{name: "W16 over max", index: 16, value: 1e9},
+		{name: "W20 over max", index: 20, value: 1e9},
+		{name: "W19 zero only", index: 19, value: 0},
+		{name: "W17 over max", index: 17, value: 2.5},
+		{name: "W18 over max", index: 18, value: 2.5},
+		{name: "W19 over max", index: 19, value: 0.9},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			params := GetDefaultParameters()
+			params[test.index] = test.value
+			if err := ValidateParameters(params); err == nil {
+				t.Errorf("expected %s = %v to be rejected", test.name, test.value)
+			}
+		})
+	}
+}
+
+func TestEvaluateParametersRejectsInvalidInput(t *testing.T) {
+	items := []FSRSItem{{Reviews: []FSRSReview{
+		{Rating: 3, DeltaT: 0},
+		{Rating: 5, DeltaT: 1},
+	}}}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("EvaluateParameters panicked: %v", recovered)
+		}
+	}()
+	if _, err := EvaluateParameters(GetDefaultParameters(), items); err == nil {
+		t.Error("expected an error for an invalid rating")
+	}
+
+	tooMany := append(GetDefaultParameters(), 0)
+	if _, err := EvaluateParameters(tooMany, items); err == nil {
+		t.Error("expected an error for a parameter slice longer than 21")
+	}
+
+	// Length-21 but invalid parameters must be rejected by the
+	// ValidateParameters call, with otherwise-valid items.
+	validItems := []FSRSItem{{Reviews: []FSRSReview{
+		{Rating: 3, DeltaT: 0},
+		{Rating: 3, DeltaT: 1},
+	}}}
+	nanParams := GetDefaultParameters()
+	nanParams[5] = math.NaN()
+	if _, err := EvaluateParameters(nanParams, validItems); err == nil {
+		t.Error("expected an error for a NaN parameter")
+	}
+	oobParams := GetDefaultParameters()
+	oobParams[5] = 1e9
+	if _, err := EvaluateParameters(oobParams, validItems); err == nil {
+		t.Error("expected an error for an out-of-bounds parameter")
+	}
+	if _, err := EvaluateParameters(GetDefaultParameters(), nil); err == nil {
+		t.Error("expected an error for empty items")
+	}
+
+	// Exactly one valid item evaluates successfully.
+	oneMetrics, err := EvaluateParameters(GetDefaultParameters(), validItems)
+	if err != nil {
+		t.Fatalf("EvaluateParameters one item: %v", err)
+	}
+	if oneMetrics == nil {
+		t.Fatal("EvaluateParameters one item: metrics nil, want non-nil")
+	}
+}
+
+func TestTrainingConfigValidation(t *testing.T) {
+	items := generateSyntheticData(10)
+	for _, test := range []struct {
+		name   string
+		config TrainingConfig
+	}{
+		{name: "negative epochs", config: TrainingConfig{NumEpochs: -1}},
+		{name: "negative batch", config: TrainingConfig{BatchSize: -1}},
+		{name: "negative max seq", config: TrainingConfig{MaxSeqLen: -1}},
+		{name: "negative gamma", config: TrainingConfig{Gamma: -1}},
+		{name: "nan learning rate", config: TrainingConfig{LearningRate: math.NaN()}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := ComputeParametersInput{TrainSet: items, Config: &test.config}
+			if _, err := ComputeParameters(input); err == nil {
+				t.Errorf("expected an error for %s", test.name)
+			}
+		})
+	}
+}
+
+func TestGroupRevlogByCardSkipsManualAndSorts(t *testing.T) {
+	entries := []RevlogEntry{
+		{CardID: 1, Rating: 4, DeltaDays: 3, ReviewTime: 30},
+		{CardID: 1, Rating: 0, DeltaDays: 5, ReviewTime: 10},
+		{CardID: 1, Rating: 3, DeltaDays: 0, ReviewTime: 0},
+		{CardID: 1, Rating: 3, DeltaDays: 1, ReviewTime: 20},
+		// DeltaDays out of ReviewTime order: sorting must follow
+		// ReviewTime, so this maps to DeltaT=99 between the 1 and 3.
+		{CardID: 1, Rating: 4, DeltaDays: 99, ReviewTime: 25},
+	}
+
+	items := GroupRevlogByCard(entries)
+	if len(items) != 3 {
+		t.Fatalf("got %d items, want 3 after dropping the Manual review", len(items))
+	}
+
+	wantRatings := [][]uint32{{3, 3}, {3, 3, 4}, {3, 3, 4, 4}}
+	// The Manual row at t=10 (DeltaDays 5) is skipped, so the next
+	// retained review accumulates it: DeltaT = 5 + 1 = 6.
+	wantDeltaTs := [][]uint32{{0, 6}, {0, 6, 99}, {0, 6, 99, 3}}
+	for i, want := range wantRatings {
+		if len(items[i].Reviews) != len(want) {
+			t.Fatalf("item %d: got %d reviews, want %d", i, len(items[i].Reviews), len(want))
+		}
+		for j, rating := range want {
+			if items[i].Reviews[j].Rating != rating {
+				t.Errorf("item %d review %d: rating = %d, want %d", i, j, items[i].Reviews[j].Rating, rating)
+			}
+			if items[i].Reviews[j].DeltaT != wantDeltaTs[i][j] {
+				t.Errorf("item %d review %d: DeltaT = %d, want %d (ReviewTime order, DeltaDays mapped)", i, j, items[i].Reviews[j].DeltaT, wantDeltaTs[i][j])
+			}
+		}
+	}
+
+	// Equal ReviewTimes (16 each at t=10/20/30, interleaved input,
+	// well past the pdqsort insertion threshold) keep input order
+	// within each timestamp: the within-card sort must be stable.
+	var equalEntries []RevlogEntry
+	for i := 0; i < 48; i++ {
+		equalEntries = append(equalEntries, RevlogEntry{
+			CardID:     7,
+			Rating:     uint32(i%4 + 1),
+			DeltaDays:  uint32(100 + i),
+			ReviewTime: int64(10 + (i%3)*10),
+		})
+	}
+	equalItems := GroupRevlogByCard(equalEntries)
+	if len(equalItems) != 47 {
+		t.Fatalf("equal-time: got %d items, want 47", len(equalItems))
+	}
+	last := equalItems[len(equalItems)-1]
+	if len(last.Reviews) != 48 {
+		t.Fatalf("equal-time last item reviews = %d, want 48", len(last.Reviews))
+	}
+	pos := 0
+	for _, tm := range []int64{10, 20, 30} {
+		for i := 0; i < 48; i++ {
+			if int64(10+(i%3)*10) != tm {
+				continue
+			}
+			wantRating := uint32(i%4 + 1)
+			wantDelta := uint32(100 + i)
+			if pos == 0 {
+				wantDelta = 0 // first retained review DeltaT is forced to 0
+			}
+			got := last.Reviews[pos]
+			if got.Rating != wantRating || got.DeltaT != wantDelta {
+				t.Errorf("equal-time review %d = (%d,%d), want (%d,%d) from input %d (stable order)", pos, got.Rating, got.DeltaT, wantRating, wantDelta, i)
+			}
+			pos++
+		}
+	}
+
+	// Two consecutive skipped rows: their DeltaDays both accumulate
+	// into the next retained review (5 + 7 + 1 = 13).
+	twoSkipItems := GroupRevlogByCard([]RevlogEntry{
+		{CardID: 11, Rating: 3, DeltaDays: 0, ReviewTime: 0},
+		{CardID: 11, Rating: 0, DeltaDays: 5, ReviewTime: 10},
+		{CardID: 11, Rating: 5, DeltaDays: 7, ReviewTime: 20},
+		{CardID: 11, Rating: 4, DeltaDays: 1, ReviewTime: 30},
+	})
+	if len(twoSkipItems) != 1 {
+		t.Fatalf("two-skip: got %d items, want 1", len(twoSkipItems))
+	}
+	if got := twoSkipItems[0].Reviews[1]; got.Rating != 4 || got.DeltaT != 13 {
+		t.Errorf("two-skip second review = (%d,%d), want (4,13) (skipped days summed)", got.Rating, got.DeltaT)
+	}
+
+	// Saturation: accumulated skipped days saturate at max uint32
+	// instead of wrapping to a same-day DeltaT.
+	satItems := GroupRevlogByCard([]RevlogEntry{
+		{CardID: 12, Rating: 3, DeltaDays: 0, ReviewTime: 0},
+		{CardID: 12, Rating: 0, DeltaDays: 4294967295, ReviewTime: 10},
+		{CardID: 12, Rating: 4, DeltaDays: 1, ReviewTime: 20},
+	})
+	if len(satItems) != 1 {
+		t.Fatalf("saturation: got %d items, want 1", len(satItems))
+	}
+	if got := satItems[0].Reviews[1]; got.Rating != 4 || got.DeltaT != 4294967295 {
+		t.Errorf("saturation second review = (%d,%d), want (4,4294967295) (saturated, not wrapped to 0)", got.Rating, got.DeltaT)
+	}
+}
+
+func TestComputeParametersRejectsEmptyInput(t *testing.T) {
+	if _, err := ComputeParameters(ComputeParametersInput{}); err == nil {
+		t.Fatal("expected an error for an empty training set")
+	}
 }
 
 func TestTrainRejectsEmptyAndFilteredInput(t *testing.T) {
@@ -2008,6 +3148,334 @@ func TestFilterBySeqLen(t *testing.T) {
 		}
 		if filtered[i].Weight != wantWeights[i] {
 			t.Errorf("item %d: weight = %v, want %v", i, filtered[i].Weight, wantWeights[i])
+		}
+	}
+}
+
+func TestComputeParametersInsufficientDataReturnsDefaults(t *testing.T) {
+	items := []FSRSItem{
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}}},
+		{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}},
+		{Reviews: []FSRSReview{{Rating: 2, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 3, DeltaT: 5}, {Rating: 4, DeltaT: 10}}},
+	}
+
+	result, err := ComputeParameters(trainingInput(items, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters: %v", err)
+	}
+	for i := range result.Parameters {
+		if !approxEqual(result.Parameters[i], defaultParameters[i], 1e-12) {
+			t.Errorf("W[%d] = %v, want default %v", i, result.Parameters[i], defaultParameters[i])
+		}
+	}
+	if result.TrainingInfo != nil {
+		t.Error("TrainingInfo should be nil on the insufficient-data path")
+	}
+	if result.Metrics != nil {
+		t.Error("Metrics should be nil on the insufficient-data path")
+	}
+
+	// Discriminating <8 fixture: outlier filtering keeps 7 init items
+	// (the delta=20 group) whose initialized S0 differs from defaults,
+	// so deleting the len<8 guard would return initialized S0 instead
+	// of pure defaults.
+	mkInit := func(deltaT uint32, count int) []FSRSItem {
+		out := make([]FSRSItem, 0, count)
+		for i := 0; i < count; i++ {
+			out = append(out, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: deltaT}}})
+		}
+		return out
+	}
+	lt8Items := append(append(mkInit(10, 7), mkInit(20, 7)...), mkInit(30, 6)...)
+	lt8Init, lt8Train := PrepareTrainingData(lt8Items)
+	if len(lt8Init)+len(lt8Train) >= 8 {
+		t.Fatalf("lt8 fixture prepared %d items, want < 8", len(lt8Init)+len(lt8Train))
+	}
+	if len(lt8Init) == 0 {
+		t.Fatal("lt8 fixture has no surviving init items")
+	}
+	lt8S0, _, err := InitializeStabilityParameters(lt8Init, CalculateAverageRecall(append(append([]FSRSItem(nil), lt8Init...), lt8Train...)))
+	if err != nil {
+		t.Fatalf("InitializeStabilityParameters lt8: %v", err)
+	}
+	if lt8S0[0] == defaultParameters[0] && lt8S0[1] == defaultParameters[1] {
+		t.Fatalf("lt8 initialized S0 %v equals defaults, fixture does not discriminate", lt8S0)
+	}
+	lt8Result, err := ComputeParameters(trainingInput(lt8Items, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters lt8: %v", err)
+	}
+	for i := range lt8Result.Parameters {
+		if !approxEqual(lt8Result.Parameters[i], defaultParameters[i], 1e-12) {
+			t.Errorf("lt8 W[%d] = %v, want default %v (len<8 guard)", i, lt8Result.Parameters[i], defaultParameters[i])
+		}
+	}
+	for i := 0; i < 4; i++ {
+		if lt8Result.InitialStability[i] != defaultParameters[i] {
+			t.Errorf("lt8 InitialStability[%d] = %v, want default %v", i, lt8Result.InitialStability[i], defaultParameters[i])
+		}
+	}
+
+	// Exactly 8 prepared items (7 init + 1 train in the kept bucket)
+	// must NOT take the defaults path: the initialized S0 is returned.
+	exact8Items := append(append([]FSRSItem(nil), lt8Items...),
+		FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 20}, {Rating: 4, DeltaT: 10}}})
+	ex8Init, ex8Train := PrepareTrainingData(exact8Items)
+	if len(ex8Init)+len(ex8Train) != 8 {
+		t.Fatalf("exact8 fixture prepared %d items, want 8", len(ex8Init)+len(ex8Train))
+	}
+	exact8Result, err := ComputeParameters(trainingInput(exact8Items, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters exact8: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(exact8Result.Parameters[i], lt8S0[i], 1e-9) {
+			t.Errorf("exact8 S0[%d] = %v, want initialized %v (not defaults)", i, exact8Result.Parameters[i], lt8S0[i])
+		}
+		if !approxEqual(exact8Result.InitialStability[i], lt8S0[i], 1e-9) {
+			t.Errorf("exact8 InitialStability[%d] = %v, want initialized %v", i, exact8Result.InitialStability[i], lt8S0[i])
+		}
+	}
+	if exact8Result.Metrics != nil {
+		t.Error("exact8 Metrics should be nil on the insufficient-train return")
+	}
+	if exact8Result.TrainingInfo != nil {
+		t.Error("exact8 TrainingInfo should be nil on the insufficient-train return")
+	}
+}
+
+func TestComputeParametersInsufficientTrainReturnsInitialized(t *testing.T) {
+	items := make([]FSRSItem, 0, 60)
+	for i := 0; i < 30; i++ {
+		items = append(items, FSRSItem{Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0},
+			{Rating: 3, DeltaT: 1},
+		}})
+	}
+	for i := 0; i < 30; i++ {
+		items = append(items, FSRSItem{Reviews: []FSRSReview{
+			{Rating: 3, DeltaT: 0},
+			{Rating: 3, DeltaT: 1},
+			{Rating: 4, DeltaT: 3},
+		}})
+	}
+
+	initItems, trainItems := PrepareTrainingData(items)
+	allItems := append(append([]FSRSItem(nil), initItems...), trainItems...)
+	avgRecall := CalculateAverageRecall(allItems)
+	initialS0, _, err := InitializeStabilityParameters(initItems, avgRecall)
+	if err != nil {
+		t.Fatalf("InitializeStabilityParameters: %v", err)
+	}
+
+	result, err := ComputeParameters(trainingInput(items, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters: %v", err)
+	}
+	if result.TrainingInfo != nil {
+		t.Error("TrainingInfo should be nil on the insufficient-train-data path")
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(result.Parameters[i], initialS0[i], 1e-9) {
+			t.Errorf("S0[%d] = %v, want initialized %v", i, result.Parameters[i], initialS0[i])
+		}
+	}
+
+	// Same fixture with short-term disabled: W[17:20] zero on this
+	// return path too, while S0 stays initialized.
+	disabledResult, err := ComputeParameters(trainingInput(items, false))
+	if err != nil {
+		t.Fatalf("ComputeParameters disabled insufficient-train: %v", err)
+	}
+	for _, index := range []int{17, 18, 19} {
+		if disabledResult.Parameters[index] != 0 {
+			t.Errorf("disabled insufficient-train W[%d] = %v, want 0", index, disabledResult.Parameters[index])
+		}
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(disabledResult.Parameters[i], initialS0[i], 1e-9) {
+			t.Errorf("disabled insufficient-train S0[%d] = %v, want initialized %v", i, disabledResult.Parameters[i], initialS0[i])
+		}
+		if !approxEqual(result.InitialStability[i], initialS0[i], 1e-9) {
+			t.Errorf("insufficient-train InitialStability[%d] = %v, want initialized %v", i, result.InitialStability[i], initialS0[i])
+		}
+		if !approxEqual(disabledResult.InitialStability[i], initialS0[i], 1e-9) {
+			t.Errorf("disabled insufficient-train InitialStability[%d] = %v, want initialized %v", i, disabledResult.InitialStability[i], initialS0[i])
+		}
+	}
+
+	// Boundary: exactly 63 prepared training items must not train;
+	// exactly 64 must. (Identical train-type items: init=0, train=N.)
+	mkTrainItems := func(n int) []FSRSItem {
+		out := make([]FSRSItem, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name        string
+		n           int
+		wantTrained bool
+	}{
+		{"63 train items", 63, false},
+		{"64 train items", 64, true},
+	} {
+		boundaryResult, err := ComputeParameters(trainingInput(mkTrainItems(tc.n), true))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if tc.wantTrained {
+			if boundaryResult.TrainingInfo == nil {
+				t.Errorf("%s: TrainingInfo nil, want trained at exactly 64", tc.name)
+			}
+			if boundaryResult.Metrics == nil {
+				t.Errorf("%s: Metrics nil, want trained at exactly 64", tc.name)
+			}
+		} else {
+			if boundaryResult.TrainingInfo != nil {
+				t.Errorf("%s: TrainingInfo non-nil, want initialized-only at 63", tc.name)
+			}
+			if boundaryResult.Metrics != nil {
+				t.Errorf("%s: Metrics non-nil, want initialized-only at 63", tc.name)
+			}
+			for i := 0; i < 4; i++ {
+				if boundaryResult.InitialStability[i] != defaultParameters[i] {
+					t.Errorf("%s InitialStability[%d] = %v, want default %v (no init items)", tc.name, i, boundaryResult.InitialStability[i], defaultParameters[i])
+				}
+			}
+		}
+	}
+
+	// Guard operand: allItems >= 64 but trainItems < 64 must NOT train
+	// (100 init + 30 train). A len(allItems)<64 guard would train here.
+	guardItems := make([]FSRSItem, 0, 130)
+	for i := 0; i < 100; i++ {
+		guardItems = append(guardItems, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}}})
+	}
+	for i := 0; i < 30; i++ {
+		guardItems = append(guardItems, FSRSItem{Reviews: []FSRSReview{{Rating: 3, DeltaT: 0}, {Rating: 3, DeltaT: 1}, {Rating: 4, DeltaT: 3}}})
+	}
+	guardInit, guardTrain := PrepareTrainingData(guardItems)
+	if len(guardTrain) >= 64 {
+		t.Fatalf("guard fixture train = %d, want < 64 (all = %d)", len(guardTrain), len(guardInit)+len(guardTrain))
+	}
+	if len(guardInit)+len(guardTrain) < 64 {
+		t.Fatalf("guard fixture all = %d, want >= 64", len(guardInit)+len(guardTrain))
+	}
+	guardS0, _, err := InitializeStabilityParameters(guardInit, CalculateAverageRecall(append(append([]FSRSItem(nil), guardInit...), guardTrain...)))
+	if err != nil {
+		t.Fatalf("InitializeStabilityParameters guard fixture: %v", err)
+	}
+	guardResult, err := ComputeParameters(trainingInput(guardItems, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters guard fixture: %v", err)
+	}
+	if guardResult.TrainingInfo != nil {
+		t.Error("guard fixture: TrainingInfo non-nil, want initialized-only (train<64 despite all>=64)")
+	}
+	if guardResult.Metrics != nil {
+		t.Error("guard fixture: Metrics non-nil, want initialized-only")
+	}
+	for i := 0; i < 4; i++ {
+		if !approxEqual(guardResult.Parameters[i], guardS0[i], 1e-9) {
+			t.Errorf("guard fixture S0[%d] = %v, want initialized %v", i, guardResult.Parameters[i], guardS0[i])
+		}
+		if !approxEqual(guardResult.InitialStability[i], guardS0[i], 1e-9) {
+			t.Errorf("guard fixture InitialStability[%d] = %v, want initialized %v", i, guardResult.InitialStability[i], guardS0[i])
+		}
+	}
+}
+
+func TestOptimizeParameters(t *testing.T) {
+	params, err := OptimizeParameters(generateSyntheticData(100), false)
+	if err != nil {
+		t.Fatalf("OptimizeParameters: %v", err)
+	}
+	if len(params) != NumParams {
+		t.Fatalf("got %d parameters, want %d", len(params), NumParams)
+	}
+	for _, index := range []int{17, 18, 19} {
+		if params[index] != 0 {
+			t.Errorf("W[%d] = %v, want 0 when short-term is disabled", index, params[index])
+		}
+	}
+
+	enabledParams, err := OptimizeParameters(generateSyntheticData(100), true)
+	if err != nil {
+		t.Fatalf("OptimizeParameters enabled: %v", err)
+	}
+	if enabledParams[19] < 0.01 {
+		t.Errorf("W[19] = %v, want >= 0.01 when short-term is enabled (not zeroed)", enabledParams[19])
+	}
+
+	// Trained fixture (>= 64 prepared train items): OptimizeParameters
+	// must match ComputeParameters with DefaultTrainingConfig carrying
+	// the same EnableShortTerm flag, and must propagate its error.
+	suffItems := generateSyntheticData(500)
+	wantResult, err := ComputeParameters(trainingInput(suffItems, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters suff: %v", err)
+	}
+	if wantResult.TrainingInfo == nil {
+		t.Fatal("suff fixture did not train")
+	}
+	gotParams, err := OptimizeParameters(suffItems, true)
+	if err != nil {
+		t.Fatalf("OptimizeParameters suff: %v", err)
+	}
+	for i := range wantResult.Parameters {
+		if !approxEqual(gotParams[i], wantResult.Parameters[i], 1e-12) {
+			t.Errorf("OptimizeParameters W[%d] = %v, want ComputeParameters(DefaultTrainingConfig) %v", i, gotParams[i], wantResult.Parameters[i])
+		}
+	}
+	badItems := []FSRSItem{{Reviews: []FSRSReview{{Rating: 5, DeltaT: 0}, {Rating: 3, DeltaT: 1}}}}
+	if _, err := OptimizeParameters(badItems, true); err == nil {
+		t.Error("OptimizeParameters with invalid rating: expected an error")
+	}
+}
+
+func TestComputeParametersNilConfigUsesDefaults(t *testing.T) {
+	items := generateSyntheticData(10)
+	result, err := ComputeParameters(ComputeParametersInput{TrainSet: items})
+	if err != nil {
+		t.Fatalf("ComputeParameters: %v", err)
+	}
+	if len(result.Parameters) != NumParams {
+		t.Fatalf("got %d parameters, want %d", len(result.Parameters), NumParams)
+	}
+	// Exact parameters for this fixture: the nil-config defaults path
+	// returns the initialized defaults incl. non-zero W[17:20]; a zero
+	// TrainingConfig{} would zero the short-term block instead.
+	for i := range result.Parameters {
+		if !approxEqual(result.Parameters[i], defaultParameters[i], 1e-12) {
+			t.Errorf("nil-config W[%d] = %v, want default %v", i, result.Parameters[i], defaultParameters[i])
+		}
+	}
+	for _, index := range []int{17, 18, 19} {
+		if result.Parameters[index] == 0 {
+			t.Errorf("nil-config W[%d] = 0, want non-zero default %v", index, defaultParameters[index])
+		}
+	}
+
+	// Trained nil-config case: on a >=64-train fixture the result must
+	// match the explicit DefaultTrainingConfig run exactly (Gamma/Seed
+	// defaults only diverge from a zero config while training).
+	suffItems := generateSyntheticData(500)
+	nilTrained, err := ComputeParameters(ComputeParametersInput{TrainSet: suffItems})
+	if err != nil {
+		t.Fatalf("ComputeParameters nil-config trained: %v", err)
+	}
+	if nilTrained.TrainingInfo == nil {
+		t.Fatal("nil-config suff TrainingInfo nil, want trained")
+	}
+	explicitTrained, err := ComputeParameters(trainingInput(suffItems, true))
+	if err != nil {
+		t.Fatalf("ComputeParameters explicit-default trained: %v", err)
+	}
+	for i := range nilTrained.Parameters {
+		if !approxEqual(nilTrained.Parameters[i], explicitTrained.Parameters[i], 1e-12) {
+			t.Errorf("nil-config trained W[%d] = %v, want explicit-default %v", i, nilTrained.Parameters[i], explicitTrained.Parameters[i])
 		}
 	}
 }
@@ -2382,6 +3850,180 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 	expectLossPanic("capacity", "exceeds batchGradientWorkers capacity", func() {
 		sequential.lossAndGrad(&p, bigBatch, gradSequential)
 	})
+}
+
+func TestEvaluateParallelMatchesSequential(t *testing.T) {
+	items := generateSyntheticData(300)
+	model := NewDefaultModel()
+
+	sequential := evaluateWithWorkers(model, items, 1)
+	parallel := evaluateWithWorkers(model, items, 4)
+
+	if !almostEqual(sequential.LogLoss, parallel.LogLoss, 1e-12) {
+		t.Errorf("LogLoss sequential = %v, parallel = %v", sequential.LogLoss, parallel.LogLoss)
+	}
+	if !almostEqual(sequential.RMSE, parallel.RMSE, 1e-12) {
+		t.Errorf("RMSE sequential = %v, parallel = %v", sequential.RMSE, parallel.RMSE)
+	}
+	if !almostEqual(sequential.RMSEBins, parallel.RMSEBins, 1e-12) {
+		t.Errorf("RMSEBins sequential = %v, parallel = %v", sequential.RMSEBins, parallel.RMSEBins)
+	}
+
+	// Exact metrics oracle for this multi-chunk fixture (300 items):
+	// dropping later-chunk partials, assigning instead of accumulating
+	// bin sums, or dividing RMSEBins by n all move these values.
+	for name, got := range map[string]struct{ got, want float64 }{
+		"LogLoss":  {sequential.LogLoss, 0.44491432961574834},
+		"RMSE":     {sequential.RMSE, 0.35969769380276273},
+		"RMSEBins": {sequential.RMSEBins, 0.26120233255606018},
+	} {
+		if !almostEqual(got.got, got.want, 1e-12) {
+			t.Errorf("%s sequential = %.17g, want pinned %.17g", name, got.got, got.want)
+		}
+	}
+
+	// Independent oracle: chunked predictions must match per-item sequential
+	// prediction (catches shared chunk-offset mutants that the 1-vs-4 metrics
+	// comparison cannot).
+	predicted := make([]float64, len(items))
+	actual := make([]float64, len(items))
+	fillPredictions(model, items, predicted, actual, 4)
+	for i, item := range items {
+		if want := model.PredictRetrievability(item); !almostEqual(predicted[i], want, 1e-12) {
+			t.Errorf("item %d: predicted = %v, want %v", i, predicted[i], want)
+			break
+		}
+		wantActual := 0.0
+		if current := item.Current(); current != nil && current.Rating > 1 {
+			wantActual = 1.0
+		}
+		if actual[i] != wantActual {
+			t.Errorf("item %d: actual = %v, want %v", i, actual[i], wantActual)
+			break
+		}
+	}
+
+	// Bit-exact determinism: repeated calls at both worker limits must
+	// produce identical RMSEBins bits (sorted-key summation). Deleting
+	// the sort makes map iteration order leak into the sum.
+	for rep := 0; rep < 20; rep++ {
+		for _, workers := range []int{1, 4} {
+			got := evaluateWithWorkers(model, items, workers)
+			if math.Float64bits(got.RMSEBins) != math.Float64bits(sequential.RMSEBins) {
+				t.Errorf("rep %d workers=%d RMSEBins bits %x, want %x (nondeterministic bin summation)", rep, workers, math.Float64bits(got.RMSEBins), math.Float64bits(sequential.RMSEBins))
+			}
+		}
+	}
+
+	// Ascending-key oracle: replicate the chunked bin merge and sum
+	// squared bin diffs in ascending (deltaT, length, lapse) key order;
+	// the result must be bit-identical (catches reversed/swapped
+	// comparator orderings that repeated calls alone cannot).
+	type binSum struct {
+		pred, act float64
+		count     int
+	}
+	mergedBins := make(map[binKey]*binSum)
+	for start := 0; start < len(items); start += evaluationChunkSize {
+		end := min(start+evaluationChunkSize, len(items))
+		partial := make(map[binKey]*binSum)
+		for i := start; i < end; i++ {
+			dtBin, lenBin, lapseBin := items[i].RMatrixIndex()
+			key := binKey{deltaTBin: dtBin, lengthBin: lenBin, lapseBin: lapseBin}
+			b := partial[key]
+			if b == nil {
+				b = &binSum{}
+				partial[key] = b
+			}
+			b.pred += predicted[i]
+			b.act += actual[i]
+			b.count++
+		}
+		for key, b := range partial {
+			m := mergedBins[key]
+			if m == nil {
+				m = &binSum{}
+				mergedBins[key] = m
+			}
+			m.pred += b.pred
+			m.act += b.act
+			m.count += b.count
+		}
+	}
+	keys := make([]binKey, 0, len(mergedBins))
+	for key := range mergedBins {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].deltaTBin != keys[j].deltaTBin {
+			return keys[i].deltaTBin < keys[j].deltaTBin
+		}
+		if keys[i].lengthBin != keys[j].lengthBin {
+			return keys[i].lengthBin < keys[j].lengthBin
+		}
+		return keys[i].lapseBin < keys[j].lapseBin
+	})
+	var oracleSumSq float64
+	var oracleCount int
+	for _, key := range keys {
+		b := mergedBins[key]
+		if b.count > 0 {
+			diff := b.pred/float64(b.count) - b.act/float64(b.count)
+			oracleSumSq += diff * diff
+			oracleCount++
+		}
+	}
+	wantRMSEBins := math.Sqrt(oracleSumSq / float64(oracleCount))
+	if math.Float64bits(wantRMSEBins) != math.Float64bits(sequential.RMSEBins) {
+		t.Errorf("RMSEBins bits %x, want ascending-oracle bits %x (bin summation order differs)", math.Float64bits(sequential.RMSEBins), math.Float64bits(wantRMSEBins))
+	}
+
+	// Empty-review items take fillPredictions' nil-Current branch
+	// (predicted/actual stay 0) without panicking.
+	emptyMetrics := evaluateWithWorkers(model, []FSRSItem{{}}, 1)
+	if !approxEqual(emptyMetrics.LogLoss, 1.0000000494736474e-07, 1e-12) || emptyMetrics.RMSE != 0 || emptyMetrics.RMSEBins != 0 {
+		t.Errorf("empty-item metrics = %+v, want LogLoss clamp epsilon with RMSE/RMSEBins 0", emptyMetrics)
+	}
+	mixedEmpty := evaluateWithWorkers(model, []FSRSItem{{}, items[0], {}}, 4)
+	if math.IsNaN(mixedEmpty.LogLoss) || math.IsInf(mixedEmpty.LogLoss, 0) {
+		t.Errorf("mixed empty-item LogLoss = %v, want finite", mixedEmpty.LogLoss)
+	}
+
+	// One valid item through fillPredictions: predicted/actual must be
+	// filled (not skipped by an early return).
+	onePredicted := make([]float64, 1)
+	oneActual := make([]float64, 1)
+	fillPredictions(model, []FSRSItem{items[0]}, onePredicted, oneActual, 1)
+	if want := model.PredictRetrievability(items[0]); !almostEqual(onePredicted[0], want, 1e-12) {
+		t.Errorf("one-item predicted = %v, want PredictRetrievability %v", onePredicted[0], want)
+	}
+	wantOneActual := 0.0
+	if cur := items[0].Current(); cur != nil && cur.Rating > 1 {
+		wantOneActual = 1.0
+	}
+	if oneActual[0] != wantOneActual {
+		t.Errorf("one-item actual = %v, want %v", oneActual[0], wantOneActual)
+	}
+
+	// fillPredictions length-mismatch panic: message pinned for short
+	// and long predicted/actual slices.
+	expectMismatchPanic := func(name string, predicted, actual []float64) {
+		t.Helper()
+		defer func() {
+			recovered := recover()
+			s, ok := recovered.(string)
+			if !ok || !strings.Contains(s, "requires matched") {
+				t.Errorf("%s: recovered %v, want panic containing 'requires matched'", name, recovered)
+			}
+		}()
+		fillPredictions(model, items[:2], predicted, actual, 1)
+	}
+	expectMismatchPanic("short predicted", make([]float64, 1), make([]float64, 2))
+	expectMismatchPanic("long predicted", make([]float64, 3), make([]float64, 2))
+	expectMismatchPanic("short actual", make([]float64, 2), make([]float64, 1))
+	expectMismatchPanic("long actual", make([]float64, 2), make([]float64, 3))
+	expectMismatchPanic("both short", make([]float64, 1), make([]float64, 1))
+	expectMismatchPanic("both long", make([]float64, 3), make([]float64, 3))
 }
 
 func TestFreezeAndClipGradientsInPlace(t *testing.T) {

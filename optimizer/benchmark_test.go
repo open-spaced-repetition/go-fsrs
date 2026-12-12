@@ -70,3 +70,30 @@ func BenchmarkBatchGradient(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkEvaluate(b *testing.B) {
+	items := generateSyntheticData(5000)
+	model := NewDefaultModel()
+
+	for _, workers := range []int{1, 6, 12} {
+		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				evaluateWithWorkers(model, items, workers)
+			}
+		})
+	}
+}
+
+func BenchmarkComputeParameters(b *testing.B) {
+	items := generateSyntheticData(5000)
+	input := trainingInput(items, true)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ComputeParameters(input); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

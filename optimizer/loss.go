@@ -3,6 +3,8 @@ package optimizer
 import (
 	"fmt"
 	"math"
+	"runtime"
+	"slices"
 )
 
 // ReductionType specifies how to reduce the loss
@@ -235,4 +237,178 @@ type ModelEvaluation struct {
 	LogLoss  float64
 	RMSE     float64
 	RMSEBins float64
+}
+
+const evaluationChunkSize = 256
+
+// fillPredictions computes the model predictions and labels using fixed-size
+// chunks (in parallel when workerLimit > 1, sequentially in the caller
+// otherwise). Every index is written by exactly one chunk.
+func fillPredictions(model *Model, items []FSRSItem, predicted, actual []float64, workerLimit int) {
+	if len(items) != len(predicted) || len(items) != len(actual) {
+		panic("optimizer: fillPredictions requires matched items, predicted, and actual lengths")
+	}
+	if len(items) == 0 {
+		return
+	}
+	chunks := (len(items) + evaluationChunkSize - 1) / evaluationChunkSize
+
+	p := newRuntimeParams(model.W, model.EnableShortTerm)
+	processChunk := func(index int) {
+		start := index * evaluationChunkSize
+		end := start + evaluationChunkSize
+		if end > len(items) {
+			end = len(items)
+		}
+		for i := start; i < end; i++ {
+			predicted[i] = predictRetrievability(&p, items[i])
+			current := items[i].Current()
+			if current != nil && current.Rating > 1 {
+				actual[i] = 1.0
+			} else {
+				actual[i] = 0.0
+			}
+		}
+	}
+
+	runChunked(chunks, workerLimit, processChunk)
+}
+
+func evaluateWithWorkers(model *Model, items []FSRSItem, workerLimit int) ModelEvaluation {
+	if len(items) == 0 {
+		return ModelEvaluation{}
+	}
+
+	predicted := make([]float64, len(items))
+	actual := make([]float64, len(items))
+	fillPredictions(model, items, predicted, actual, workerLimit)
+
+	return computeMetrics(items, predicted, actual, workerLimit)
+}
+
+// Evaluate computes evaluation metrics for the model.
+func Evaluate(model *Model, items []FSRSItem) ModelEvaluation {
+	return evaluateWithWorkers(model, items, runtime.GOMAXPROCS(0))
+}
+
+// binKey groups items for R-matrix RMSE binning.
+type binKey struct {
+	deltaTBin, lengthBin, lapseBin uint32
+}
+
+type binValue struct {
+	predictedSum float64
+	actualSum    float64
+	count        int
+}
+
+type metricsPartial struct {
+	logLossSum float64
+	sqErrSum   float64
+	bins       map[binKey]*binValue
+}
+
+// computeMetrics computes LogLoss, RMSE, and bin-binned RMSE in one chunked
+// pass over the items. Chunk partials are merged in chunk-index order, so
+// the result does not depend on worker scheduling. Callers must pass matched
+// items/predicted/actual slices.
+func computeMetrics(items []FSRSItem, predicted, actual []float64, workerLimit int) ModelEvaluation {
+	n := len(items)
+	if n == 0 {
+		return ModelEvaluation{}
+	}
+
+	chunks := (n + evaluationChunkSize - 1) / evaluationChunkSize
+	partials := make([]metricsPartial, chunks)
+	runChunked(chunks, workerLimit, func(index int) {
+		partial := &partials[index]
+		partial.bins = make(map[binKey]*binValue)
+		start := index * evaluationChunkSize
+		end := min(start+evaluationChunkSize, n)
+		for i := start; i < end; i++ {
+			partial.logLossSum += bceLoss(predicted[i], actual[i], 1.0)
+			diff := predicted[i] - actual[i]
+			partial.sqErrSum += diff * diff
+
+			deltaTBin, lengthBin, lapseBin := items[i].RMatrixIndex()
+			key := binKey{deltaTBin: deltaTBin, lengthBin: lengthBin, lapseBin: lapseBin}
+			bin := partial.bins[key]
+			if bin == nil {
+				bin = &binValue{}
+				partial.bins[key] = bin
+			}
+			bin.predictedSum += predicted[i]
+			bin.actualSum += actual[i]
+			bin.count++
+		}
+	})
+
+	var totalLoss, totalSq float64
+	bins := make(map[binKey]*binValue)
+	for chunk := range partials {
+		totalLoss += partials[chunk].logLossSum
+		totalSq += partials[chunk].sqErrSum
+		for key, bin := range partials[chunk].bins {
+			merged := bins[key]
+			if merged == nil {
+				merged = &binValue{}
+				bins[key] = merged
+			}
+			merged.predictedSum += bin.predictedSum
+			merged.actualSum += bin.actualSum
+			merged.count += bin.count
+		}
+	}
+
+	// Sum bins in a fixed key order: Go map iteration is randomized, so
+	// ranging bins directly would make the floating-point sum (and the
+	// last ulp of RMSEBins) depend on iteration order.
+	keys := make([]binKey, 0, len(bins))
+	for key := range bins {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b binKey) int {
+		if a.deltaTBin != b.deltaTBin {
+			if a.deltaTBin < b.deltaTBin {
+				return -1
+			}
+			return 1
+		}
+		if a.lengthBin != b.lengthBin {
+			if a.lengthBin < b.lengthBin {
+				return -1
+			}
+			return 1
+		}
+		if a.lapseBin != b.lapseBin {
+			if a.lapseBin < b.lapseBin {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+
+	var sumSq float64
+	var count int
+	for _, key := range keys {
+		bin := bins[key]
+		if bin.count > 0 {
+			avgPredicted := bin.predictedSum / float64(bin.count)
+			avgActual := bin.actualSum / float64(bin.count)
+			diff := avgPredicted - avgActual
+			sumSq += diff * diff
+			count++
+		}
+	}
+
+	rmseBins := 0.0
+	if count > 0 {
+		rmseBins = math.Sqrt(sumSq / float64(count))
+	}
+	return ModelEvaluation{
+		LogLoss:  totalLoss / float64(n),
+		RMSE:     math.Sqrt(totalSq / float64(n)),
+		RMSEBins: rmseBins,
+	}
 }
