@@ -67,6 +67,9 @@ func (f *FSRS) MemoryState(history ReviewEntries, startingState *MemoryState) (*
 }
 
 // HistoricalMemoryStates returns all intermediate memory states, one per review entry.
+// When startingState is non-nil, it is included as the first entry, giving
+// len(history)+1 entries; otherwise the result has len(history) entries.
+// An empty history returns an error.
 func (f *FSRS) HistoricalMemoryStates(history ReviewEntries, startingState *MemoryState) ([]MemoryState, error) {
 	return f.computeMemoryStates(history, startingState, true)
 }
