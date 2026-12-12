@@ -227,7 +227,7 @@ func TestSchedulerReviewInvalidGradeReturnsZero(t *testing.T) {
 			}
 		}
 	}
-	for _, grade := range []Rating{Again, Good, Easy} {
+	for _, grade := range []Rating{Again, Hard, Good, Easy} {
 		if got := p.NewBasicScheduler(NewCard(now), now).Review(grade); got == (SchedulingInfo{}) {
 			t.Errorf("basic new: Review(%v) = zero SchedulingInfo, want non-zero", grade)
 		}

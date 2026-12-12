@@ -490,7 +490,7 @@ func TestNextStateInvalidGradeReturnsZero(t *testing.T) {
 			t.Errorf("NextState(current, grade=%v) = %+v, want zero ItemState", grade, got)
 		}
 	}
-	for _, grade := range []Rating{Again, Good, Easy} {
+	for _, grade := range []Rating{Again, Hard, Good, Easy} {
 		if got := p.NextState(nil, 0.9, 0, grade); got == (ItemState{}) {
 			t.Errorf("NextState(nil, grade=%v) = zero ItemState, want non-zero", grade)
 		}
