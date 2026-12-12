@@ -206,6 +206,34 @@ func TestReviewStateAgainAlwaysRelearning(t *testing.T) {
 	}
 }
 
+func TestSchedulerReviewInvalidGradeReturnsZero(t *testing.T) {
+	p := DefaultParam()
+	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
+	learning := NewCard(now)
+	learning.State = Learning
+	learning.Stability = 2.5
+	learning.Difficulty = 5
+	learning.LastReview = now.Add(-time.Hour)
+	learning.RemainingSteps = 1
+	schedulers := map[string]*Scheduler{
+		"basic new":      p.NewBasicScheduler(NewCard(now), now),
+		"longterm new":   p.NewLongTermScheduler(NewCard(now), now),
+		"basic learning": p.NewBasicScheduler(learning, now),
+	}
+	for name, s := range schedulers {
+		for _, grade := range []Rating{Manual, Rating(-1), Rating(5), Rating(99)} {
+			if got := s.Review(grade); got != (SchedulingInfo{}) {
+				t.Errorf("%s: Review(%v) = %+v, want zero SchedulingInfo", name, grade, got)
+			}
+		}
+	}
+	for _, grade := range []Rating{Again, Good, Easy} {
+		if got := p.NewBasicScheduler(NewCard(now), now).Review(grade); got == (SchedulingInfo{}) {
+			t.Errorf("basic new: Review(%v) = zero SchedulingInfo, want non-zero", grade)
+		}
+	}
+}
+
 func TestCustomLearningSteps(t *testing.T) {
 	p := DefaultParam()
 	card := NewCard()

@@ -169,7 +169,11 @@ func (p *Parameters) ForgettingCurve(elapsedDays float64, stability float64) flo
 }
 
 // NextState computes the resulting memory state and interval for a single rating.
+// Ratings outside [Again, Easy] return the zero ItemState.
 func (p *Parameters) NextState(current *MemoryState, desiredRetention float64, daysElapsed uint64, grade Rating) ItemState {
+	if grade < Again || grade > Easy {
+		return ItemState{}
+	}
 	decay, factor := p.decayAndFactor()
 	return p.nextStateInner(current, desiredRetention, float64(daysElapsed), grade, decay, factor)
 }
