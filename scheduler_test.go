@@ -1020,3 +1020,124 @@ func TestDayScaleStepRelearning(t *testing.T) {
 		t.Errorf("Again should increment Lapses, got=%d", againCard.Lapses)
 	}
 }
+
+func TestHardDayScaleStepNewCard(t *testing.T) {
+	p := DefaultParam()
+	p.MaximumInterval = 1
+	p.LearningSteps = []float64{2880, 2880}
+	f := NewFSRS(p)
+	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
+
+	log, err := f.Repeat(NewCard(now), now)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	hard := log[Hard].Card
+	if hard.State != Review {
+		t.Fatalf("Hard averaged step of 2880 minutes should graduate to Review, got=%v", hard.State)
+	}
+	if hard.ScheduledDays != 2 {
+		t.Errorf("Hard ScheduledDays=%d, want 2: explicit steps are not capped by MaximumInterval", hard.ScheduledDays)
+	}
+	if wantDue := now.Add(2880 * time.Minute); !hard.Due.Equal(wantDue) {
+		t.Errorf("Hard Due=%v, want %v", hard.Due, wantDue)
+	}
+	if hard.RemainingSteps != 2 {
+		t.Errorf("Hard should preserve RemainingSteps=2, got=%d", hard.RemainingSteps)
+	}
+}
+
+func TestHardDayScaleStepBoundaries(t *testing.T) {
+	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
+
+	tests := []struct {
+		name    string
+		steps   []float64
+		wantSt  State
+		wantSD  uint64
+		wantDue float64 // minutes from now
+		wantRS  int
+	}{
+		{"single step rounds up to a day", []float64{960}, Review, 1, 1440, 1},
+		{"single step just under a day", []float64{959}, Learning, 0, 1439, 1},
+		{"two steps average rounds up to a day", []float64{1, 2878}, Review, 1, 1440, 2},
+		{"two steps average just under a day", []float64{1, 2876}, Learning, 0, 1439, 2},
+		{"later steps are ignored", []float64{1440, 10, 99999}, Learning, 0, 725, 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := DefaultParam()
+			p.LearningSteps = tt.steps
+			f := NewFSRS(p)
+
+			log, err := f.Repeat(NewCard(now), now)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			hard := log[Hard].Card
+			if hard.State != tt.wantSt {
+				t.Errorf("Hard State=%v, want %v (steps=%v)", hard.State, tt.wantSt, tt.steps)
+			}
+			if hard.ScheduledDays != tt.wantSD {
+				t.Errorf("Hard ScheduledDays=%d, want %d (steps=%v)", hard.ScheduledDays, tt.wantSD, tt.steps)
+			}
+			if wantDue := now.Add(time.Duration(tt.wantDue) * time.Minute); !hard.Due.Equal(wantDue) {
+				t.Errorf("Hard Due=%v, want %v (steps=%v)", hard.Due, wantDue, tt.steps)
+			}
+			if hard.RemainingSteps != tt.wantRS {
+				t.Errorf("Hard RemainingSteps=%d, want %d (steps=%v)", hard.RemainingSteps, tt.wantRS, tt.steps)
+			}
+		})
+	}
+}
+
+func TestHardDayScaleStepLearningCard(t *testing.T) {
+	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
+
+	tests := []struct {
+		name    string
+		state   State
+		stepsOK func(p *Parameters)
+	}{
+		{"learning", Learning, func(p *Parameters) { p.LearningSteps = []float64{2880, 2880} }},
+		{"relearning", Relearning, func(p *Parameters) { p.RelearningSteps = []float64{2880, 2880} }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := DefaultParam()
+			p.MaximumInterval = 1
+			tt.stepsOK(&p)
+			f := NewFSRS(p)
+
+			card := NewCard(now)
+			card.State = tt.state
+			card.Stability = 2
+			card.Difficulty = 5
+			card.LastReview = now.Add(-time.Hour)
+			card.RemainingSteps = 2
+
+			rec, err := f.Next(card, now, Hard)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			got := rec.Card
+			if got.State != Review {
+				t.Fatalf("Hard averaged step of 2880 minutes should graduate to Review, got=%v", got.State)
+			}
+			if got.ScheduledDays != 2 {
+				t.Errorf("Hard ScheduledDays=%d, want 2: explicit steps are not capped by MaximumInterval", got.ScheduledDays)
+			}
+			if wantDue := now.Add(2880 * time.Minute); !got.Due.Equal(wantDue) {
+				t.Errorf("Hard Due=%v, want %v", got.Due, wantDue)
+			}
+			if got.RemainingSteps != 2 {
+				t.Errorf("Hard should preserve RemainingSteps=2, got=%d", got.RemainingSteps)
+			}
+		})
+	}
+}
