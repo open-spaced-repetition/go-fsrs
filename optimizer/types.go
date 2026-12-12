@@ -130,7 +130,7 @@ const FSRS5DefaultDecay = 0.5
 const FSRS6DefaultDecay = 0.1542
 
 // defaultParameters are the FSRS v6 default weights. Internal code treats the
-// array as read-only.
+// array as read-only; GetDefaultParameters returns a copy for callers.
 var defaultParameters = [NumParams]float64{
 	0.212, 1.2931, 2.3065, 8.2956, // W[0-3]: Initial stability for ratings 1-4
 	6.4133, 0.8334, 3.0194, 0.001, // W[4-7]: Difficulty parameters
@@ -158,7 +158,8 @@ type TrainingConfig struct {
 	// Gamma is the L2 regularization strength; 0 disables L2. The recommended
 	// value is 0.5.
 	Gamma float64
-	// MaxSeqLen is the maximum review-history length. 0 uses 64.
+	// MaxSeqLen is the maximum review-history length. 0 uses 64; values above
+	// 1024 are rejected.
 	MaxSeqLen int
 	// Seed initializes the per-epoch shuffle.
 	Seed int64
@@ -188,7 +189,7 @@ func DefaultTrainingConfig() TrainingConfig {
 	}
 }
 
-// ComputeParametersInput holds the input for a parameter computation run.
+// ComputeParametersInput holds input for ComputeParameters.
 type ComputeParametersInput struct {
 	// TrainSet is a set of card prefixes. Each item needs at least two reviews
 	// and ratings in 1-4.
