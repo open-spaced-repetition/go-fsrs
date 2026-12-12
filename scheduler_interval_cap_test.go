@@ -218,7 +218,7 @@ func TestSubDayMaximumIntervalKeepsReviewFloor(t *testing.T) {
 					if card.ScheduledDays != 1 {
 						t.Errorf("rating %v: Review outcome has ScheduledDays=%d with MaximumInterval=%v, want 1", rating, card.ScheduledDays, maximumInterval)
 					}
-					wantDue := now.Add(daysToDuration(1, maximumInterval))
+					wantDue := now.Add(time.Duration(maximumInterval * 24 * float64(time.Hour)))
 					if !card.Due.Equal(wantDue) {
 						t.Errorf("rating %v: Due=%v, want %v for sub-day MaximumInterval=%v", rating, card.Due, wantDue, maximumInterval)
 					}
@@ -260,6 +260,41 @@ func TestNewCardScheduledDaysRespectMaximumInterval(t *testing.T) {
 				if wantLatest := now.Add(daysToDuration(maximumInterval, maximumInterval)); card.Due.After(wantLatest) {
 					t.Errorf("rating %v: Due=%v exceeds now+MaximumInterval=%v", rating, card.Due, wantLatest)
 				}
+			}
+		})
+	}
+
+	// Short-term New cards graduate through graduateToReview; pin its exact
+	// Due at fractional and sub-day caps (ScheduledDays alone cannot
+	// distinguish Due derived from the truncated days).
+	for _, tc := range []struct {
+		maximumInterval float64
+		wantSD          uint64
+		wantDue         time.Duration
+	}{
+		{2.5, 2, 60 * time.Hour},
+		{0.5, 1, 12 * time.Hour},
+	} {
+		name := fmt.Sprintf("shortTerm/max=%v", tc.maximumInterval)
+		t.Run(name, func(t *testing.T) {
+			p := DefaultParam()
+			p.EnableShortTerm = true
+			p.MaximumInterval = tc.maximumInterval
+			f := NewFSRS(p)
+
+			log, err := f.Repeat(NewCard(now), now)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			easy := log[Easy].Card
+			if easy.State != Review {
+				t.Fatalf("Easy on a new short-term card should graduate to Review, got=%v", easy.State)
+			}
+			if easy.ScheduledDays != tc.wantSD {
+				t.Errorf("Easy ScheduledDays=%d, want %d for MaximumInterval=%v", easy.ScheduledDays, tc.wantSD, tc.maximumInterval)
+			}
+			if wantDue := now.Add(tc.wantDue); !easy.Due.Equal(wantDue) {
+				t.Errorf("Easy Due=%v, want %v for MaximumInterval=%v", easy.Due, wantDue, tc.maximumInterval)
 			}
 		})
 	}

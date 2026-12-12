@@ -1064,6 +1064,8 @@ func TestHardDayScaleStepBoundaries(t *testing.T) {
 		{"two steps average rounds up to a day", []float64{1, 2878}, Review, 1, 1440, 2},
 		{"two steps average just under a day", []float64{1, 2876}, Learning, 0, 1439, 2},
 		{"later steps are ignored", []float64{1440, 10, 99999}, Learning, 0, 725, 3},
+		{"non-multiple delay floors scheduled days", []float64{1333}, Review, 1, 2000, 1},
+		{"fractional step rounds to day boundary", []float64{960.2}, Review, 1, 1440, 1},
 	}
 
 	for _, tt := range tests {
@@ -1118,7 +1120,7 @@ func TestHardDayScaleStepLearningCard(t *testing.T) {
 			card.Stability = 2
 			card.Difficulty = 5
 			card.LastReview = now.Add(-time.Hour)
-			card.RemainingSteps = 2
+			card.RemainingSteps = 1
 
 			rec, err := f.Next(card, now, Hard)
 			if err != nil {
@@ -1135,8 +1137,8 @@ func TestHardDayScaleStepLearningCard(t *testing.T) {
 			if wantDue := now.Add(2880 * time.Minute); !got.Due.Equal(wantDue) {
 				t.Errorf("Hard Due=%v, want %v", got.Due, wantDue)
 			}
-			if got.RemainingSteps != 2 {
-				t.Errorf("Hard should preserve RemainingSteps=2, got=%d", got.RemainingSteps)
+			if got.RemainingSteps != 1 {
+				t.Errorf("Hard should preserve RemainingSteps=1, got=%d", got.RemainingSteps)
 			}
 		})
 	}
