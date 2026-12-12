@@ -36,7 +36,11 @@ func (s *Scheduler) Preview() RecordLog {
 }
 
 // Review computes the scheduling outcome for the given rating.
+// Ratings outside [Again, Easy] return the zero SchedulingInfo.
 func (s *Scheduler) Review(grade Rating) SchedulingInfo {
+	if grade < Again || grade > Easy {
+		return SchedulingInfo{}
+	}
 	cardState := s.last.State
 	var item SchedulingInfo
 	switch cardState {

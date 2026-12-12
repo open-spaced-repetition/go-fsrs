@@ -479,6 +479,24 @@ func BenchmarkNextStates_NewCard(b *testing.B) {
 	}
 }
 
+func TestNextStateInvalidGradeReturnsZero(t *testing.T) {
+	p := DefaultParam()
+	current := &MemoryState{Stability: 51.344814, Difficulty: 7.005062}
+	for _, grade := range []Rating{Manual, Rating(-1), Rating(5), Rating(99)} {
+		if got := p.NextState(nil, 0.9, 0, grade); got != (ItemState{}) {
+			t.Errorf("NextState(nil, grade=%v) = %+v, want zero ItemState", grade, got)
+		}
+		if got := p.NextState(current, 0.9, 21, grade); got != (ItemState{}) {
+			t.Errorf("NextState(current, grade=%v) = %+v, want zero ItemState", grade, got)
+		}
+	}
+	for _, grade := range []Rating{Again, Hard, Good, Easy} {
+		if got := p.NextState(nil, 0.9, 0, grade); got == (ItemState{}) {
+			t.Errorf("NextState(nil, grade=%v) = zero ItemState, want non-zero", grade)
+		}
+	}
+}
+
 func BenchmarkNextState(b *testing.B) {
 	p := DefaultParam()
 	current := &MemoryState{Stability: 51.344814, Difficulty: 7.005062}
