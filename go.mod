@@ -1,3 +1,3 @@
 module github.com/open-spaced-repetition/go-fsrs/v4
 
-go 1.26
+go 1.27
