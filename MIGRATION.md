@@ -10,7 +10,7 @@ writes fields that v3 ignores, so rolling back to v3 loses data.
 | Area | v3 | v4 | Action |
 | --- | --- | --- | --- |
 | Module path | `.../go-fsrs/v3` | `.../go-fsrs/v4` | Change the import |
-| Go version | 1.21 | 1.26 | Upgrade the toolchain |
+| Go version | 1.21 | 1.27 | Upgrade the toolchain |
 | Algorithm | FSRS-5, 19 weights | FSRS-6, 21 weights | Convert weights |
 | `Repeat` / `Next` | No error | Returns `error` | Handle the error |
 | Retrievability | `GetRetrievability` | `Retrievability` + error | Rename and handle error |
@@ -30,9 +30,12 @@ import "github.com/open-spaced-repetition/go-fsrs/v4"
 ```
 
 ```bash
-go mod edit -go=1.26
+go mod edit -go=1.27
 go get github.com/open-spaced-repetition/go-fsrs/v4@latest
 ```
+
+Go 1.27 is the minimum toolchain for v4: the module no longer builds with
+Go 1.26. Upgrade the toolchain before updating the dependency.
 
 `Repeat` and `Next` now return errors:
 
