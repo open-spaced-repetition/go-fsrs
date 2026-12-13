@@ -157,7 +157,11 @@ func TestSimulatorConfigValidate(t *testing.T) {
 		}},
 		{"negative review probability", func(c *SimulatorConfig) { c.ReviewRatingProb[0] = -0.1 }},
 		{"NaN review probability", func(c *SimulatorConfig) { c.ReviewRatingProb[1] = math.NaN() }},
+		{"Inf review probability", func(c *SimulatorConfig) { c.ReviewRatingProb[0] = math.Inf(1) }},
 		{"relearning row does not sum to 1", func(c *SimulatorConfig) { c.RelearningStepTransitions[0][0] = 0.9 }},
+		{"learning row 2 does not sum to 1", func(c *SimulatorConfig) { c.LearningStepTransitions[2][0] = 0.9 }},
+		{"relearning row 1 does not sum to 1", func(c *SimulatorConfig) { c.RelearningStepTransitions[1][0] = 0.9 }},
+		{"relearning row 2 does not sum to 1", func(c *SimulatorConfig) { c.RelearningStepTransitions[2][0] = 0.9 }},
 		{"negative MaximumInterval", func(c *SimulatorConfig) { c.MaximumInterval = -1 }},
 		{"first probabilities just outside tolerance", func(c *SimulatorConfig) { c.FirstRatingProb[0] += 0.002 }},
 	}
@@ -183,6 +187,9 @@ func TestSimulatorConfigValidate(t *testing.T) {
 			c.FirstRatingProb[2] = 0.735
 		}},
 		{"first probabilities just inside tolerance", func(c *SimulatorConfig) { c.FirstRatingProb[0] += 0.0005 }},
+		{"review probabilities sum != 1 (no sum constraint)", func(c *SimulatorConfig) {
+			c.ReviewRatingProb = [3]float64{0.1, 0.1, 0.1}
+		}},
 	}
 	for _, tc := range validEdges {
 		cfg := DefaultSimulatorConfig()
@@ -244,16 +251,25 @@ func TestResultTypesZeroValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal result: %v", err)
 	}
-	for _, key := range []string{`"MemorizedCntPerDay"`, `"ReviewCntPerDay"`, `"CostPerDay"`, `"CorrectCntPerDay"`, `"IntroducedCntPerDay"`, `"Cards"`} {
+	for _, key := range []string{`"MemorizedCntPerDay"`, `"ReviewCntPerDay"`, `"LearnCntPerDay"`, `"CostPerDay"`, `"CorrectCntPerDay"`, `"IntroducedCntPerDay"`, `"Cards"`} {
 		if !strings.Contains(string(encoded), key) {
 			t.Errorf("marshaled SimulationResult missing key %s: %s", key, encoded)
+		}
+	}
+	encodedSummary, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatalf("marshal summary: %v", err)
+	}
+	for _, key := range []string{`"Memorized"`, `"ReviewCount"`, `"LearnCount"`, `"Cost"`, `"Cards"`} {
+		if !strings.Contains(string(encodedSummary), key) {
+			t.Errorf("marshaled SimulationSummaryResult missing key %s: %s", key, encodedSummary)
 		}
 	}
 	encodedStats, err := json.Marshal(stats)
 	if err != nil {
 		t.Fatalf("marshal stats: %v", err)
 	}
-	for _, key := range []string{`"TotalScheduledIntervals"`, `"ExactEstimatedHitRate"`, `"EstimatedIntervalMissRate"`, `"BucketSummaries"`} {
+	for _, key := range []string{`"TotalScheduledIntervals"`, `"ExactUniqueKeys"`, `"ExactEstimatedHits"`, `"ExactEstimatedHitRate"`, `"EstimatedIntervalMissRate"`, `"BucketSummaries"`, `"LogStabilityStep"`, `"DesiredRetentionStep"`, `"EstimatedHitRate"`, `"ConflictingKeys"`} {
 		if !strings.Contains(string(encodedStats), key) {
 			t.Errorf("marshaled IntervalBucketStats missing key %s: %s", key, encodedStats)
 		}
