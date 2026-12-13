@@ -1210,13 +1210,13 @@ func TestComputeParametersTrainedShortTermDisabledZeroesWeights(t *testing.T) {
 			t.Errorf("trained disabled same-day W[%d] = %v, want 0", index, sameDayResult.Parameters[index])
 		}
 	}
-	if !approxEqual(sameDayResult.Metrics.LogLoss, 0.084527344107719754, 1e-9) {
+	if !trainedApproxEqual(sameDayResult.Metrics.LogLoss, 0.084527344107719754, 1e-9) {
 		t.Errorf("trained disabled Metrics.LogLoss = %.17g, want pinned 0.084527344107719754 (long-term path)", sameDayResult.Metrics.LogLoss)
 	}
-	if !approxEqual(sameDayResult.Metrics.RMSE, 0.081053472739550145, 1e-9) {
+	if !trainedApproxEqual(sameDayResult.Metrics.RMSE, 0.081053472739550145, 1e-9) {
 		t.Errorf("trained disabled Metrics.RMSE = %.17g, want pinned 0.081053472739550145", sameDayResult.Metrics.RMSE)
 	}
-	if !approxEqual(sameDayResult.Metrics.RMSEBins, 0.08105347273954866, 1e-9) {
+	if !trainedApproxEqual(sameDayResult.Metrics.RMSEBins, 0.08105347273954866, 1e-9) {
 		t.Errorf("trained disabled Metrics.RMSEBins = %.17g, want pinned 0.08105347273954866", sameDayResult.Metrics.RMSEBins)
 	}
 }
@@ -1316,11 +1316,11 @@ func TestTrainFreezesShortTermWeights(t *testing.T) {
 	if disabledResult.BestLoss == enabledLapseResult.BestLoss {
 		t.Errorf("disabled and enabled same-day lapse BestLoss identical (%v), want different losses", disabledResult.BestLoss)
 	}
-	if !approxEqual(disabledResult.BestLoss, 0.65203304337361123, 1e-12) {
+	if !trainedApproxEqual(disabledResult.BestLoss, 0.65203304337361123, 1e-12) {
 		t.Errorf("disabled same-day lapse BestLoss = %.17g, want pinned 0.65203304337361123 (long-term path)", disabledResult.BestLoss)
 	}
 	for i, want := range map[int]float64{2: 2.346499994977675, 11: 1.523499997804081, 12: 0.021400001972267095, 20: 0.11420000022103376} {
-		if !approxEqual(disabledResult.Parameters[i], want, 1e-12) {
+		if !trainedApproxEqual(disabledResult.Parameters[i], want, 1e-12) {
 			t.Errorf("disabled same-day lapse W[%d] = %.17g, want pinned %.17g (long-term path)", i, disabledResult.Parameters[i], want)
 		}
 	}
@@ -1700,10 +1700,10 @@ func TestTrainImprovesOverDefault(t *testing.T) {
 
 	// Exact pins: deleting the per-epoch mean or the L2 accumulation
 	// rescales these values and fails here.
-	if !approxEqual(result.BestLoss, 10.117650274392178, 1e-9) {
+	if !trainedApproxEqual(result.BestLoss, 10.117650274392178, 1e-9) {
 		t.Errorf("BestLoss = %.17g, want pinned 10.117650274392178", result.BestLoss)
 	}
-	if !approxEqual(result.FinalLoss, 10.117650274392178, 1e-9) {
+	if !trainedApproxEqual(result.FinalLoss, 10.117650274392178, 1e-9) {
 		t.Errorf("FinalLoss = %.17g, want pinned 10.117650274392178", result.FinalLoss)
 	}
 
@@ -1723,10 +1723,10 @@ func TestTrainImprovesOverDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train contradictory: %v", err)
 	}
-	if !approxEqual(contraResult.BestLoss, 1.2981329821918219, 1e-9) {
+	if !trainedApproxEqual(contraResult.BestLoss, 1.2981329821918219, 1e-9) {
 		t.Errorf("contradictory BestLoss = %.17g, want pinned 1.2981329821918219 (best epoch, not final)", contraResult.BestLoss)
 	}
-	if !approxEqual(contraResult.FinalLoss, 1.3621915038216501, 1e-9) {
+	if !trainedApproxEqual(contraResult.FinalLoss, 1.3621915038216501, 1e-9) {
 		t.Errorf("contradictory FinalLoss = %.17g, want pinned 1.3621915038216501", contraResult.FinalLoss)
 	}
 	if contraResult.BestLoss >= contraResult.FinalLoss {
@@ -1740,7 +1740,7 @@ func TestTrainImprovesOverDefault(t *testing.T) {
 		t.Fatalf("contradictory params length = %d, want %d", len(contraResult.Parameters), len(wantContraParams))
 	}
 	for i, want := range wantContraParams {
-		if !approxEqual(contraResult.Parameters[i], want, 1e-9) {
+		if !trainedApproxEqual(contraResult.Parameters[i], want, 1e-9) {
 			t.Errorf("contradictory W[%d] = %.17g, want best-epoch pinned %.17g", i, contraResult.Parameters[i], want)
 		}
 	}
@@ -1902,10 +1902,10 @@ func TestTrainBasic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train oracle: %v", err)
 	}
-	if !approxEqual(oracleResult.BestLoss, 0.096232622033768422, 1e-12) {
+	if !trainedApproxEqual(oracleResult.BestLoss, 0.096232622033768422, 1e-12) {
 		t.Errorf("oracle BestLoss = %.17g, want pinned 0.096232622033768422", oracleResult.BestLoss)
 	}
-	if !approxEqual(oracleResult.FinalLoss, 0.096232622033768422, 1e-12) {
+	if !trainedApproxEqual(oracleResult.FinalLoss, 0.096232622033768422, 1e-12) {
 		t.Errorf("oracle FinalLoss = %.17g, want pinned 0.096232622033768422", oracleResult.FinalLoss)
 	}
 	wantOracleParams := []float64{0.2899899049548891, 1.4068014141718628, 2.4120847957335783, 8.427672701842564, 6.405403824663565, 0.8407215919531521, 3.0194, 0.001, 1.8994285156047557, 0.17463251482648434, 0.827062258661034, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8623309826453625, 0.5425, 0.0912, 0.0658, 0.1597690640098509}
@@ -1913,7 +1913,7 @@ func TestTrainBasic(t *testing.T) {
 		t.Fatalf("oracle params length = %d, want %d", len(oracleResult.Parameters), len(wantOracleParams))
 	}
 	for i, want := range wantOracleParams {
-		if !approxEqual(oracleResult.Parameters[i], want, 1e-12) {
+		if !trainedApproxEqual(oracleResult.Parameters[i], want, 1e-12) {
 			t.Errorf("oracle param W[%d] = %.17g, want pinned %.17g", i, oracleResult.Parameters[i], want)
 		}
 	}
@@ -1929,10 +1929,10 @@ func TestTrainBasic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train wide oracle: %v", err)
 	}
-	if !approxEqual(wideOracleResult.BestLoss, 0.19568944363131924, 1e-12) {
+	if !trainedApproxEqual(wideOracleResult.BestLoss, 0.19568944363131924, 1e-12) {
 		t.Errorf("wide oracle BestLoss = %.17g, want pinned 0.19568944363131924", wideOracleResult.BestLoss)
 	}
-	if !approxEqual(wideOracleResult.FinalLoss, 0.19568944363131924, 1e-12) {
+	if !trainedApproxEqual(wideOracleResult.FinalLoss, 0.19568944363131924, 1e-12) {
 		t.Errorf("wide oracle FinalLoss = %.17g, want pinned 0.19568944363131924", wideOracleResult.FinalLoss)
 	}
 }
@@ -2240,7 +2240,7 @@ func TestComputeParametersSufficientData(t *testing.T) {
 	if !approxEqual(variedRun.Metrics.RMSE, 0.32055272153756148, 1e-9) {
 		t.Errorf("varied RMSE = %.17g, want pinned 0.32055272153756148", variedRun.Metrics.RMSE)
 	}
-	if !approxEqual(variedRun.Metrics.RMSEBins, 0.20971282252639797, 1e-9) {
+	if !trainedApproxEqual(variedRun.Metrics.RMSEBins, 0.20971282252639797, 1e-9) {
 		t.Errorf("varied RMSEBins = %.17g, want pinned 0.20971282252639797", variedRun.Metrics.RMSEBins)
 	}
 
@@ -3122,10 +3122,10 @@ func TestTrainRejectsEmptyAndFilteredInput(t *testing.T) {
 	if lastState.ItemsTotal != 2 {
 		t.Errorf("mixed filtered ItemsTotal = %d, want 2 (filtered count)", lastState.ItemsTotal)
 	}
-	if !approxEqual(mixedResult.BestLoss, 0.10360005470718055, 1e-12) {
+	if !trainedApproxEqual(mixedResult.BestLoss, 0.10360005470718055, 1e-12) {
 		t.Errorf("mixed filtered BestLoss = %.17g, want pinned 0.10360005470718055", mixedResult.BestLoss)
 	}
-	if !approxEqual(mixedResult.FinalLoss, 0.10360005470718055, 1e-12) {
+	if !trainedApproxEqual(mixedResult.FinalLoss, 0.10360005470718055, 1e-12) {
 		t.Errorf("mixed filtered FinalLoss = %.17g, want pinned 0.10360005470718055", mixedResult.FinalLoss)
 	}
 }
@@ -3535,15 +3535,15 @@ func TestTrainZeroConfigUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train zero-config oracle: %v", err)
 	}
-	if !approxEqual(zeroResult.BestLoss, 0.074775768454804825, 1e-12) {
+	if !trainedApproxEqual(zeroResult.BestLoss, 0.074775768454804825, 1e-12) {
 		t.Errorf("zero-config BestLoss = %.17g, want pinned 0.074775768454804825", zeroResult.BestLoss)
 	}
-	if !approxEqual(zeroResult.FinalLoss, 0.074775768454804825, 1e-12) {
+	if !trainedApproxEqual(zeroResult.FinalLoss, 0.074775768454804825, 1e-12) {
 		t.Errorf("zero-config FinalLoss = %.17g, want pinned 0.074775768454804825", zeroResult.FinalLoss)
 	}
 	wantZeroParams := []float64{0.3154923044420125, 1.3998564382172076, 2.414558623522344, 8.408998200605389, 6.311642533537045, 0.9487068011560034, 2.9184123423337787, 0.10086683990926588, 1.9878009450850491, 0.049663482637235384, 0.910630279837581, 1.5849971365333648, 0.001, 0.3630192499651858, 1.7507613456510647, 0.7183610723247061, 1.9882153213315472, 0, 0, 0, 0.256449788416573}
 	for i, want := range wantZeroParams {
-		if !approxEqual(zeroResult.Parameters[i], want, 1e-12) {
+		if !trainedApproxEqual(zeroResult.Parameters[i], want, 1e-12) {
 			t.Errorf("zero-config W[%d] = %.17g, want pinned %.17g", i, zeroResult.Parameters[i], want)
 		}
 	}
@@ -3555,10 +3555,10 @@ func TestTrainZeroConfigUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train zero-config 100 items: %v", err)
 	}
-	if !approxEqual(manyResult.BestLoss, 37.809038306010422, 1e-9) {
+	if !trainedApproxEqual(manyResult.BestLoss, 37.809038306010422, 1e-9) {
 		t.Errorf("zero-config 100-item BestLoss = %.17g, want pinned 37.809038306010422 (BatchSize default 512)", manyResult.BestLoss)
 	}
-	if !approxEqual(manyResult.FinalLoss, 37.809038306010422, 1e-9) {
+	if !trainedApproxEqual(manyResult.FinalLoss, 37.809038306010422, 1e-9) {
 		t.Errorf("zero-config 100-item FinalLoss = %.17g, want pinned 37.809038306010422", manyResult.FinalLoss)
 	}
 
@@ -3578,10 +3578,10 @@ func TestTrainZeroConfigUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train zero-config long history: %v", err)
 	}
-	if !approxEqual(longResult.BestLoss, 0.089712155266328558, 1e-12) {
+	if !trainedApproxEqual(longResult.BestLoss, 0.089712155266328558, 1e-12) {
 		t.Errorf("zero-config long-history BestLoss = %.17g, want pinned 0.089712155266328558 (MaxSeqLen default 64)", longResult.BestLoss)
 	}
-	if !approxEqual(longResult.FinalLoss, 0.089712155266328558, 1e-12) {
+	if !trainedApproxEqual(longResult.FinalLoss, 0.089712155266328558, 1e-12) {
 		t.Errorf("zero-config long-history FinalLoss = %.17g, want pinned 0.089712155266328558", longResult.FinalLoss)
 	}
 
@@ -3596,11 +3596,11 @@ func TestTrainZeroConfigUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train zero-config short-term: %v", err)
 	}
-	if !approxEqual(stResult.BestLoss, 0.40379681707423887, 1e-12) {
+	if !trainedApproxEqual(stResult.BestLoss, 0.40379681707423887, 1e-12) {
 		t.Errorf("zero-config short-term BestLoss = %.17g, want pinned 0.40379681707423887", stResult.BestLoss)
 	}
 	for i, want := range map[int]float64{17: 0.42452271577889561, 18: 0.20833044648760776} {
-		if !approxEqual(stResult.Parameters[i], want, 1e-12) {
+		if !trainedApproxEqual(stResult.Parameters[i], want, 1e-12) {
 			t.Errorf("zero-config short-term W[%d] = %.17g, want pinned %.17g (NumRelearningSteps default 1)", i, stResult.Parameters[i], want)
 		}
 	}
@@ -3774,11 +3774,11 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 		itemLoss, _ := prefixLossAndGradInto(&p, item.Item, item.Weight, wantGrad, &caches)
 		wantLoss += itemLoss
 	}
-	if !almostEqual(lossSequential, wantLoss, 1e-9) {
+	if !almostEqual(lossSequential, wantLoss, batchOracleTol) {
 		t.Errorf("loss sequential = %v, independent oracle = %v", lossSequential, wantLoss)
 	}
 	for i := range wantGrad {
-		if !almostEqual(gradSequential[i], wantGrad[i], 1e-9) {
+		if !almostEqual(gradSequential[i], wantGrad[i], batchOracleTol) {
 			t.Errorf("W[%d] sequential = %v, independent oracle = %v", i, gradSequential[i], wantGrad[i])
 		}
 	}
@@ -3786,16 +3786,16 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 	// Reuse: a second call on the same workers and grad buffer must reproduce
 	// the oracle result (chunk buffers are reused across calls).
 	lossAgain := sequential.lossAndGrad(&p, batch, gradSequential)
-	if !almostEqual(lossAgain, wantLoss, 1e-9) {
+	if !almostEqual(lossAgain, wantLoss, batchOracleTol) {
 		t.Errorf("second-call loss = %v, independent oracle = %v", lossAgain, wantLoss)
 	}
 	for i := range wantGrad {
-		if !almostEqual(gradSequential[i], wantGrad[i], 1e-9) {
+		if !almostEqual(gradSequential[i], wantGrad[i], batchOracleTol) {
 			t.Errorf("W[%d] second call = %v, independent oracle = %v", i, gradSequential[i], wantGrad[i])
 		}
 	}
 	lossParallelAgain := parallel.lossAndGrad(&p, batch, gradParallel)
-	if !almostEqual(lossParallelAgain, wantLoss, 1e-9) {
+	if !almostEqual(lossParallelAgain, wantLoss, batchOracleTol) {
 		t.Errorf("parallel second-call loss = %v, independent oracle = %v", lossParallelAgain, wantLoss)
 	}
 
@@ -3818,11 +3818,11 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 		"parallel":   {parallel, gradParallel},
 	} {
 		gotLoss := w.workers.lossAndGrad(&p, smallBatch, w.grad)
-		if !almostEqual(gotLoss, smallWantLoss, 1e-9) {
+		if !almostEqual(gotLoss, smallWantLoss, batchOracleTol) {
 			t.Errorf("%s small-batch loss = %v, independent oracle = %v", name, gotLoss, smallWantLoss)
 		}
 		for i := range smallWantGrad {
-			if !almostEqual(w.grad[i], smallWantGrad[i], 1e-9) {
+			if !almostEqual(w.grad[i], smallWantGrad[i], batchOracleTol) {
 				t.Errorf("%s small-batch W[%d] = %v, independent oracle = %v", name, i, w.grad[i], smallWantGrad[i])
 			}
 		}
