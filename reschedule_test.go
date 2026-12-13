@@ -863,3 +863,18 @@ func TestReschedule(t *testing.T) {
 		}
 	})
 }
+
+func TestRescheduleRejectsAnInvalidManualState(t *testing.T) {
+	f := NewFSRS(DefaultParam())
+	reviewTime := time.Date(2024, 9, 13, 0, 0, 0, 0, time.UTC)
+	reviews := []ReviewHistory{
+		{Rating: Good, Review: reviewTime},
+		{Rating: Manual, Review: reviewTime.Add(24 * time.Hour), State: StatePtr(State(42))},
+	}
+
+	_, err := f.Reschedule(NewCard(), reviews, RescheduleOptions{Now: reviewTime.Add(48 * time.Hour)})
+	var typed *Error
+	if !errors.As(err, &typed) || typed.Code != ErrCodeInvalidInput {
+		t.Fatalf("Reschedule should refuse the manual state with a typed invalid-input error, got %v", err)
+	}
+}

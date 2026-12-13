@@ -1,6 +1,9 @@
 package fsrs
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Rollback reverts a card to its pre-review state using the information stored
 // in the ReviewLog. It returns an error if the log entry is a Manual rating
@@ -11,6 +14,11 @@ func (f *FSRS) Rollback(card Card, log ReviewLog) (Card, error) {
 	}
 	if log.Rating < Again || log.Rating > Easy {
 		return Card{}, ErrInvalidRating
+	}
+	// Unlike memory fields, the state must stay in range: zero-memory legacy logs
+	// are a documented rollback input, an out-of-range state is not (#107).
+	if !isValidState(log.State) {
+		return Card{}, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid state: %d", log.State)}
 	}
 	result := card
 	result.State = log.State

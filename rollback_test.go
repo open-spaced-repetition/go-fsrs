@@ -312,3 +312,17 @@ func TestRollback(t *testing.T) {
 		}
 	})
 }
+
+func TestRollbackRejectsAnInvalidLoggedState(t *testing.T) {
+	f := NewFSRS(DefaultParam())
+	card, err := f.Next(NewCard(), time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), Good)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	log := card.ReviewLog
+	log.State = State(42)
+
+	if _, err := f.Rollback(card.Card, log); err == nil {
+		t.Fatal("Rollback should refuse a review log whose state is out of range")
+	}
+}

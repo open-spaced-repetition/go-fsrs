@@ -52,6 +52,9 @@ func (f *FSRS) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOpt
 				return RescheduleResult{}, ErrManualStateRequired
 			}
 			state := *review.State
+			if !isValidState(state) {
+				return RescheduleResult{}, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid state: %d", state)}
+			}
 			item, err = f.handleManualRating(curCard, state, review.Review, review.Stability, review.Difficulty, review.Due)
 			if err != nil {
 				return RescheduleResult{}, err
