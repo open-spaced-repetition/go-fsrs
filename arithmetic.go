@@ -36,7 +36,10 @@ func defaultDecayAndFactor() (float64, float64) {
 }
 
 func (p *Parameters) decayAndFactor() (float64, float64) {
-	if p.Validate() != nil {
+	// Only the decay inputs decide the fallback. A fitted W[20] stays in use
+	// when another field fails validation, e.g. a zero RequestRetention on a
+	// directly-constructed Parameters (#106).
+	if w20 := p.W[20]; !isFinite(w20) || w20 <= 0 {
 		return defaultDecayAndFactor()
 	}
 
