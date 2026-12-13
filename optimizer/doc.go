@@ -6,7 +6,7 @@
 // analytic gradient pass; numerical differentiation is only used by tests as
 // an oracle.
 //
-// Evaluation inside this package uses polynomial Exp/Log approximations
+// Scalar evaluation inside this package uses polynomial Exp/Log approximations
 // instead of bit-exact math.Exp/math.Log: Exp has relative error <= 1e-11
 // on [-64, 64] and Log has absolute error <= 1e-12*max(1, |log x|) on
 // [2^-64, 2^65), with exact math fallback outside those domains. The root
@@ -14,6 +14,14 @@
 // root package should therefore use a scaled tolerance (tolerance *
 // max(1, |a|, |b|), with tolerance 1e-9 or looser), not exact float
 // equality.
+//
+// An experimental SIMD training path (portable simd, GOEXPERIMENT=simd
+// on Go 1.27+) computes batch gradients with f32 lanes; results from
+// that path need not be bit-identical to the scalar path above (lane
+// gradients are tested to a 1e-4 scaled tolerance, losses to 1e-5;
+// end-to-end trained parameters differed by at most 5e-3 (scaled) on
+// the measured tiny dataset; cancellation-fallback groups recompute
+// bit-exactly with the scalar kernel). Default builds are unaffected.
 //
 // Each FSRSItem is a card prefix: the last review is the observation being
 // scored, and the preceding reviews are its history.

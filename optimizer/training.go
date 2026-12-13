@@ -14,6 +14,10 @@ type batchGradientChunk struct {
 	grad   []float64
 	caches []stepCache
 	loss   float64
+	// laneWS holds the SIMD lane workspace (*laneWorkspace) when the
+	// simd experiment is enabled; nil otherwise. It is `any` so this
+	// untagged file never references experiment-only types.
+	laneWS any
 }
 
 // batchGradientWorkers computes one batch's BCE gradient in fixed-size chunks.
@@ -147,10 +151,7 @@ func (w *batchGradientWorkers) processChunk(p *runtimeParams, batch []WeightedFS
 	for i := range chunk.grad {
 		chunk.grad[i] = 0
 	}
-	for _, item := range batch[start:end] {
-		itemLoss, _ := prefixLossAndGradInto(p, item.Item, item.Weight, chunk.grad, &chunk.caches)
-		chunk.loss += itemLoss
-	}
+	processChunkItems(p, batch[start:end], chunk)
 }
 
 // TrainResult holds the result of training.
