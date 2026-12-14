@@ -7,7 +7,9 @@ import (
 
 // Rollback reverts a card to its pre-review state using the information stored
 // in the ReviewLog. It returns an error if the log entry is a Manual rating
-// (ErrManualRating) or if the rating is outside [Again, Easy] (ErrInvalidRating).
+// (ErrManualRating), if the rating is outside [Again, Easy] (ErrInvalidRating),
+// or if the logged state is outside [New, Relearning], which is an
+// ErrCodeInvalidInput *Error.
 func (f *FSRS) Rollback(card Card, log ReviewLog) (Card, error) {
 	if log.Rating == Manual {
 		return Card{}, ErrManualRating
