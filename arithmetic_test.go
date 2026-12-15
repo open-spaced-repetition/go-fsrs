@@ -174,3 +174,29 @@ func TestStabilityIsClamped(t *testing.T) {
 		t.Fatalf("shortTermStability should clamp to SMax, got=%v", got)
 	}
 }
+
+func TestDecayAndFactorIgnoresUnrelatedValidationFailures(t *testing.T) {
+	// A directly-constructed Parameters can carry a fitted W[20] and an invalid
+	// field elsewhere. Only the decay inputs decide the fallback (#106).
+	p := DefaultParam()
+	p.W[20] = 0.2
+	p.RequestRetention = 0
+
+	gotDecay, gotFactor := p.decayAndFactor()
+	wantDecay := -p.W[20]
+	wantFactor := math.Pow(0.9, 1.0/wantDecay) - 1.0
+
+	if gotDecay != wantDecay || gotFactor != wantFactor {
+		t.Fatalf("decayAndFactor should use W[20] despite an unrelated invalid field, got=(%v,%v) want=(%v,%v)", gotDecay, gotFactor, wantDecay, wantFactor)
+	}
+
+	// The decay inputs themselves still fall back.
+	wantD, wantF := defaultDecayAndFactor()
+	for _, w20 := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		bad := DefaultParam()
+		bad.W[20] = w20
+		if d, f := bad.decayAndFactor(); d != wantD || f != wantF {
+			t.Fatalf("w20=%v should fall back to the default decay, got=(%v,%v)", w20, d, f)
+		}
+	}
+}
