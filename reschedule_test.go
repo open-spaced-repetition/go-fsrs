@@ -875,10 +875,13 @@ func TestRescheduleRejectsAnInvalidManualState(t *testing.T) {
 				{Rating: Manual, Review: reviewTime.Add(24 * time.Hour), State: StatePtr(state), Due: reviewTime.Add(3 * 24 * time.Hour)},
 			}
 
-			_, err := f.Reschedule(NewCard(), reviews, RescheduleOptions{Now: reviewTime.Add(48 * time.Hour)})
+			result, err := f.Reschedule(NewCard(), reviews, RescheduleOptions{Now: reviewTime.Add(48 * time.Hour)})
 			var typed *Error
 			if !errors.As(err, &typed) || typed.Code != ErrCodeInvalidInput {
 				t.Fatalf("Reschedule should refuse the manual state %d with a typed invalid-input error, got %v", state, err)
+			}
+			if !reflect.DeepEqual(result, RescheduleResult{}) {
+				t.Errorf("state %d: expected zero RescheduleResult, got %+v", state, result)
 			}
 		})
 	}
