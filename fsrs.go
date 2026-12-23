@@ -7,7 +7,7 @@ import (
 )
 
 // FSRS implements the Free Spaced Repetition Scheduler algorithm.
-// A zero-value FSRS is not usable; always construct instances with NewFSRS.
+// The zero value is unusable. Initialize it with [NewFSRS] or [NewFSRSWithError].
 type FSRS struct {
 	Parameters
 }
@@ -15,18 +15,24 @@ type FSRS struct {
 // NewFSRS creates a new FSRS instance with the given parameters.
 // All weights are clipped to valid ranges before validation. If validation
 // fails after clipping, all parameters are reset to defaults.
+// Use [NewFSRSWithError] to receive the validation error.
 func NewFSRS(param Parameters) *FSRS {
+	f, err := NewFSRSWithError(param)
+	if err != nil {
+		return &FSRS{Parameters: DefaultParam()}
+	}
+	return f
+}
+
+// NewFSRSWithError clips weights as [NewFSRS] does, then validates the parameters.
+// If validation fails, it returns nil and the error from [Parameters.Validate].
+func NewFSRSWithError(param Parameters) (*FSRS, error) {
 	clipParameters(&param)
-
-	if param.Validate() != nil {
-		param = DefaultParam()
+	if err := param.Validate(); err != nil {
+		return nil, err
 	}
-
 	param.Decay, param.Factor = param.decayAndFactor()
-
-	return &FSRS{
-		Parameters: param,
-	}
+	return &FSRS{Parameters: param}, nil
 }
 
 // Repeat previews the scheduling result for all four ratings (Again, Hard, Good, Easy)

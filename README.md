@@ -49,6 +49,10 @@ func main() {
 }
 ```
 
+`NewFSRS` and `NewFSRSWithError` both clip weights before validation.
+If validation fails, `NewFSRS` resets all parameters to defaults and
+`NewFSRSWithError` returns a nil scheduler and the validation error.
+
 See the [GoDoc](https://pkg.go.dev/github.com/open-spaced-repetition/go-fsrs/v4) for the full API reference.
 
 ## API

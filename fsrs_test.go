@@ -1,6 +1,7 @@
 package fsrs
 
 import (
+	"errors"
 	"math"
 	"reflect"
 	"testing"
@@ -279,6 +280,29 @@ func BenchmarkRetrievability(b *testing.B) {
 	}
 	for b.Loop() {
 		_, _ = f.Retrievability(card, now)
+	}
+}
+
+func TestNewFSRSWithErrorRejectsInvalidRetention(t *testing.T) {
+	p := DefaultParam()
+	p.RequestRetention = 0
+
+	f, err := NewFSRSWithError(p)
+	if f != nil || !errors.Is(err, ErrInvalidRetention) {
+		t.Fatalf("expected nil and ErrInvalidRetention, got %v, %v", f, err)
+	}
+}
+
+func TestNewFSRSWithErrorClipsBeforeValidation(t *testing.T) {
+	p := DefaultParam()
+	p.W[20] = 0
+
+	f, err := NewFSRSWithError(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.W[20] != 0.1 || f.Decay != -0.1 {
+		t.Errorf("expected clipped W[20]=0.1 and Decay=-0.1, got %v and %v", f.W[20], f.Decay)
 	}
 }
 

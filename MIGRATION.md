@@ -104,17 +104,19 @@ zero and the nil step slices make every rating graduate. Always start from
 `DefaultParam()` or a fully populated config.
 
 `NewFSRS` clips weights to fixed ranges and, if validation still fails,
-silently resets **all** parameters to `DefaultParam()`. Validate first:
+silently resets **all** parameters to `DefaultParam()`. To catch that error
+after clipping, use `NewFSRSWithError`.
 
 ```go
-if err := p.Validate(); err != nil {
+f, err := fsrs.NewFSRSWithError(p)
+if err != nil {
 	return err
 }
-f := fsrs.NewFSRS(p)
 ```
 
-Passing `Validate` does not mean `NewFSRS` kept every weight exactly: clipping
-runs before validation. Read `f.W` after construction if exact values matter.
+Call `p.Validate()` first to check the original parameters. Both constructors
+can clip weights that pass this check. Read `f.W` after construction if exact
+values matter.
 
 | Field | v4 rule |
 | --- | --- |
