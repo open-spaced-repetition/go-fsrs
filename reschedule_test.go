@@ -2,6 +2,7 @@ package fsrs
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -867,14 +868,21 @@ func TestReschedule(t *testing.T) {
 func TestRescheduleRejectsAnInvalidManualState(t *testing.T) {
 	f := NewFSRS(DefaultParam())
 	reviewTime := time.Date(2024, 9, 13, 0, 0, 0, 0, time.UTC)
-	reviews := []ReviewHistory{
-		{Rating: Good, Review: reviewTime},
-		{Rating: Manual, Review: reviewTime.Add(24 * time.Hour), State: StatePtr(State(42))},
-	}
+	for _, state := range []State{State(42), State(-1), Relearning + 1} {
+		t.Run(fmt.Sprintf("state %d", state), func(t *testing.T) {
+			reviews := []ReviewHistory{
+				{Rating: Good, Review: reviewTime},
+				{Rating: Manual, Review: reviewTime.Add(24 * time.Hour), State: StatePtr(state), Due: reviewTime.Add(3 * 24 * time.Hour)},
+			}
 
-	_, err := f.Reschedule(NewCard(), reviews, RescheduleOptions{Now: reviewTime.Add(48 * time.Hour)})
-	var typed *Error
-	if !errors.As(err, &typed) || typed.Code != ErrCodeInvalidInput {
-		t.Fatalf("Reschedule should refuse the manual state with a typed invalid-input error, got %v", err)
+			result, err := f.Reschedule(NewCard(), reviews, RescheduleOptions{Now: reviewTime.Add(48 * time.Hour)})
+			var typed *Error
+			if !errors.As(err, &typed) || typed.Code != ErrCodeInvalidInput {
+				t.Fatalf("Reschedule should refuse the manual state %d with a typed invalid-input error, got %v", state, err)
+			}
+			if !reflect.DeepEqual(result, RescheduleResult{}) {
+				t.Errorf("state %d: expected zero RescheduleResult, got %+v", state, result)
+			}
+		})
 	}
 }
