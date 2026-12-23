@@ -312,3 +312,32 @@ func TestRollback(t *testing.T) {
 		}
 	})
 }
+
+func TestRollbackRejectsAnInvalidLoggedState(t *testing.T) {
+	f := NewFSRS(DefaultParam())
+	card, err := f.Next(NewCard(), time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), Good)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, state := range []State{State(42), State(-1), Relearning + 1} {
+		log := card.ReviewLog
+		log.State = state
+
+		rolledBack, err := f.Rollback(card.Card, log)
+		var typed *Error
+		if !errors.As(err, &typed) || typed.Code != ErrCodeInvalidInput {
+			t.Fatalf("Rollback should refuse state %d with a typed invalid-input error, got %v", state, err)
+		}
+		if rolledBack != (Card{}) {
+			t.Errorf("state %d: expected the zero Card on refusal, got %+v", state, rolledBack)
+		}
+	}
+
+	// An in-range state still rolls back, so the guard is the only change.
+	log := card.ReviewLog
+	log.State = Review
+	if _, err := f.Rollback(card.Card, log); err != nil {
+		t.Fatalf("a valid state should still roll back: %v", err)
+	}
+}
