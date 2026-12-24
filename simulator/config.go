@@ -75,7 +75,10 @@ type Config struct {
 	StateRatingCosts [3][4]float64 `json:"StateRatingCosts"`
 	// LearningStepCount is the number of Good ratings without an Again in
 	// between that completes the learning steps. It is independent of the
-	// number of LearningStepTransitions rows.
+	// number of LearningStepTransitions rows. An Easy or five further
+	// ratings in the same day also end the steps. The core
+	// Parameters.EnableShortTerm must be true; otherwise the steps are
+	// skipped, as with a count of 0.
 	LearningStepCount int `json:"LearningStepCount"`
 	// RelearningStepCount is the same count for relearning steps.
 	RelearningStepCount int `json:"RelearningStepCount"`
