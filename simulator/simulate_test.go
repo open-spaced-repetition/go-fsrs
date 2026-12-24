@@ -237,12 +237,31 @@ func TestSimulateIntervalBounds(t *testing.T) {
 			cfg := fixedRatingConfig(1, 60)
 			cfg.MaximumInterval = tc.configMax
 			// A draw of 0 always recalls, so the interval reaches its cap.
-			card := runScripted(cfg, params, 0).Cards[0]
+			result := runScripted(cfg, params, 0)
+			card := result.Cards[0]
 			if card.Interval != tc.wantLatest {
 				t.Errorf("final interval = %v, want %v", card.Interval, tc.wantLatest)
 			}
 			if want := card.LastDate + tc.wantLatest; card.Due != want {
 				t.Errorf("final due day = %v, want %v", card.Due, want)
+			}
+			// The first interval is 2 days, so every later one is at the cap.
+			studied := 0
+			for day, reviews := range result.ReviewCountPerDay {
+				if reviews == 0 {
+					continue
+				}
+				want := tc.wantLatest
+				if studied == 0 {
+					want = min(want, 2)
+				}
+				if gap := float64(day - studied); gap != want {
+					t.Errorf("day %d: reviewed after %v days, want %v", day, gap, want)
+				}
+				studied = day
+			}
+			if float64(studied) != card.LastDate {
+				t.Errorf("last review on day %d, want %v", studied, card.LastDate)
 			}
 		})
 	}
@@ -294,9 +313,10 @@ func TestSimulateRatingsAndSteps(t *testing.T) {
 	cfg.FirstRatingProb = [4]float64{0.5, 0.5, 0, 0}
 	cfg.ReviewRatingProb = [3]float64{0.5, 0, 0.5}
 	cfg.LearningStepTransitions = [3][4]float64{{0, 0, 1, 0}, {1, 0, 0, 0}, {0, 0, 1, 0}}
-	cfg.RelearningStepTransitions = [3][4]float64{{0, 1, 0, 0}, {0, 0, 1, 0}, {1, 0, 0, 0}}
-	cfg.LearningStepCount = 2
-	cfg.RelearningStepCount = 1
+	cfg.RelearningStepTransitions = [3][4]float64{{0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}}
+	// Unlike the number of steps in params, which must not be used.
+	cfg.LearningStepCount = 3
+	cfg.RelearningStepCount = 2
 	cfg.StateRatingCosts = [3][4]float64{{1, 2, 4, 8}, {16, 32, 64, 128}, {256, 512, 1024, 2048}}
 
 	var draws []float64
@@ -319,10 +339,14 @@ func TestSimulateRatingsAndSteps(t *testing.T) {
 		ratings []fsrs.Rating
 		cost    float64
 		lapses  uint64
+		// counts holds the learned, reviewed, correct and introduced cards.
+		// The card counts once, however many ratings it takes that day.
+		counts [4]uint64
 	}{
-		{"learned", 0, []float64{0.75, 0, 0, 0}, []fsrs.Rating{hard, again, good, good}, 2 + 1 + 4 + 4, 0},
-		{"recalled", -0.001, []float64{0.75}, []fsrs.Rating{easy}, 128, 0},
-		{"forgotten", 0.001, []float64{0, 0}, []fsrs.Rating{again, hard, good}, 16 + 512 + 1024, 1},
+		{"learned", 0, []float64{0.75, 0, 0, 0, 0}, []fsrs.Rating{hard, again, good, good, good}, 2 + 1 + 4 + 4 + 4, 0, [4]uint64{1, 0, 0, 1}},
+		{"recalled", -0.001, []float64{0.75}, []fsrs.Rating{easy}, 128, 0, [4]uint64{0, 1, 1, 1}},
+		// A draw equal to the retrievability already forgets.
+		{"forgotten", 0, []float64{0, 0, 0}, []fsrs.Rating{again, hard, good, good}, 16 + 512 + 1024 + 1024, 1, [4]uint64{0, 1, 0, 1}},
 	} {
 		draws = nil
 		if memory != nil {
@@ -352,6 +376,10 @@ func TestSimulateRatingsAndSteps(t *testing.T) {
 		}
 		if card.Lapses != tc.lapses {
 			t.Errorf("%s: lapses = %d, want %d", tc.name, card.Lapses, tc.lapses)
+		}
+		counts := [4]uint64{s.result.LearnCountPerDay[day], s.result.ReviewCountPerDay[day], s.result.CorrectCountPerDay[day], s.result.IntroducedCountPerDay[day]}
+		if counts != tc.counts {
+			t.Errorf("%s: counts = %v, want %v", tc.name, counts, tc.counts)
 		}
 		elapsed = int(max(math.Round(state.Interval), 1))
 		day += elapsed
