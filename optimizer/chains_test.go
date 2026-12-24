@@ -361,3 +361,27 @@ func TestTrainSizesWorkersForLargestBatch(t *testing.T) {
 		t.Fatalf("Train: %v", err)
 	}
 }
+
+func TestNewChainBatchWorkers(t *testing.T) {
+	batch := func(chains, reviews, items int) chainBatch {
+		b := chainBatch{items: chains * items}
+		for range chains {
+			b.chains = append(b.chains, reviewChain{reviews: make([]FSRSReview, reviews), items: items})
+		}
+		return b
+	}
+	// Chains, items and reviews peak in the middle batch and each would give
+	// a different size: 40 chains need 2 chunks, 400 items would need 13,
+	// and the reviews keep 3 workers busy.
+	batches := []chainBatch{
+		batch(1, 20, 10),
+		batch(40, 3*minReviewsPerWorker/40+1, 10),
+		batch(2, 20, 10),
+	}
+	for _, c := range []struct{ limit, wantWorkers int }{{12, 3}, {2, 2}, {1, 1}} {
+		workers := newChainBatchWorkers(batches, c.limit)
+		if len(workers.chunks) != 2 || workers.workerLimit != c.wantWorkers {
+			t.Errorf("limit %d: got %d chunks and %d workers, want 2 and %d", c.limit, len(workers.chunks), workers.workerLimit, c.wantWorkers)
+		}
+	}
+}
