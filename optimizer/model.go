@@ -3,6 +3,7 @@ package optimizer
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // Model represents the FSRS model with trainable parameters
@@ -137,31 +138,52 @@ func (m *Model) PredictRetrievability(item FSRSItem) float64 {
 }
 
 func predictRetrievability(p *runtimeParams, item FSRSItem) float64 {
+	predictor := prefixPredictor{p: p}
+	return predictor.predict(item)
+}
+
+// prefixPredictor predicts a run of items, continuing from the previous
+// item's memory state when its history is a prefix of the next one. Items
+// grouped by card in review order (see GroupRevlogByCard) then cost one step
+// each instead of a full replay. Any other order replays from the start, so
+// predictions never depend on item order.
+type prefixPredictor struct {
+	p       *runtimeParams
+	history []FSRSReview // reviews already applied to state
+	state   MemoryState
+}
+
+func (pp *prefixPredictor) predict(item FSRSItem) float64 {
 	if len(item.Reviews) < 2 {
 		return 0
 	}
 
-	history := item.Reviews[:len(item.Reviews)-1]
-	state := MemoryState{}
-
-	for i, review := range history {
-		state, _ = stepForward(p, state, float64(review.DeltaT), int(review.Rating), i)
+	last := len(item.Reviews) - 1
+	history := item.Reviews[:last]
+	done := len(pp.history)
+	if done > last || !slices.Equal(pp.history, history[:done]) {
+		done = 0
+		pp.state = MemoryState{}
 	}
+	for i := done; i < last; i++ {
+		review := history[i]
+		pp.state, _ = stepForward(pp.p, pp.state, float64(review.DeltaT), int(review.Rating), i)
+	}
+	pp.history = history
 
-	current := item.Reviews[len(item.Reviews)-1]
-	if state.Stability == 0 {
+	if pp.state.Stability == 0 {
 		return 0
 	}
-
-	return curveForward(p, float64(current.DeltaT), state.Stability).retrievability
+	return curveForward(pp.p, float64(item.Reviews[last].DeltaT), pp.state.Stability).retrievability
 }
 
 // PredictRetrievabilityBatch predicts retrievability for multiple items
 func (m *Model) PredictRetrievabilityBatch(items []WeightedFSRSItem) []float64 {
 	p := newRuntimeParams(m.W, m.EnableShortTerm)
+	predictor := prefixPredictor{p: &p}
 	predictions := make([]float64, len(items))
 	for i, item := range items {
-		predictions[i] = predictRetrievability(&p, item.Item)
+		predictions[i] = predictor.predict(item.Item)
 	}
 	return predictions
 }
