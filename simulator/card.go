@@ -23,9 +23,9 @@ type Card struct {
 	// LastDate is the fractional day of the last review.
 	LastDate float64 `json:"LastDate"`
 	// Due is the fractional day the card is next due. Scheduling sets it to
-	// LastDate + Interval, and the daily limits can then push it back
-	// without changing LastDate or Interval (simulation loop, follow-up
-	// change). Callers supplying cards must keep Due consistent with their
+	// LastDate + Interval. The daily limits, which the simulation does not
+	// apply yet, will push it back without changing LastDate or Interval.
+	// Callers supplying cards must keep Due consistent with their
 	// intended schedule.
 	Due float64 `json:"Due"`
 	// Interval is the last scheduled interval in days.
