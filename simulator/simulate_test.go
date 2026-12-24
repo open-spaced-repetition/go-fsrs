@@ -237,8 +237,12 @@ func TestSimulateIntervalBounds(t *testing.T) {
 			cfg := fixedRatingConfig(1, 60)
 			cfg.MaximumInterval = tc.configMax
 			// A draw of 0 always recalls, so the interval reaches its cap.
-			if got := runScripted(cfg, params, 0).Cards[0].Interval; got != tc.wantLatest {
-				t.Errorf("final interval = %v, want %v", got, tc.wantLatest)
+			card := runScripted(cfg, params, 0).Cards[0]
+			if card.Interval != tc.wantLatest {
+				t.Errorf("final interval = %v, want %v", card.Interval, tc.wantLatest)
+			}
+			if want := card.LastDate + tc.wantLatest; card.Due != want {
+				t.Errorf("final due day = %v, want %v", card.Due, want)
 			}
 		})
 	}
@@ -275,5 +279,146 @@ func TestSimulateRejectsInvalidInput(t *testing.T) {
 	params.RequestRetention = 0
 	if _, err := Simulate(DefaultConfig(), params, 1); !errors.Is(err, fsrs.ErrInvalidRetention) {
 		t.Errorf("zero RequestRetention: error = %v, want ErrInvalidRetention", err)
+	}
+}
+
+// One card is learned, recalled and then forgotten. The learning and
+// relearning tables, step counts and costs all differ, and each table row
+// allows a single rating, so using the wrong one changes the outcome.
+func TestSimulateRatingsAndSteps(t *testing.T) {
+	const again, hard, good, easy = fsrs.Again, fsrs.Hard, fsrs.Good, fsrs.Easy
+	params := fsrs.DefaultParam()
+	cfg := DefaultConfig()
+	cfg.DeckSize = 1
+	cfg.LearnSpan = 1000
+	cfg.FirstRatingProb = [4]float64{0.5, 0.5, 0, 0}
+	cfg.ReviewRatingProb = [3]float64{0.5, 0, 0.5}
+	cfg.LearningStepTransitions = [3][4]float64{{0, 0, 1, 0}, {1, 0, 0, 0}, {0, 0, 1, 0}}
+	cfg.RelearningStepTransitions = [3][4]float64{{0, 1, 0, 0}, {0, 0, 1, 0}, {1, 0, 0, 0}}
+	cfg.LearningStepCount = 2
+	cfg.RelearningStepCount = 1
+	cfg.StateRatingCosts = [3][4]float64{{1, 2, 4, 8}, {16, 32, 64, 128}, {256, 512, 1024, 2048}}
+
+	var draws []float64
+	s := newSimulation(&cfg, &params, func() float64 {
+		if len(draws) == 0 {
+			t.Fatal("drew more values than scripted")
+		}
+		value := draws[0]
+		draws = draws[1:]
+		return value
+	})
+
+	var memory *fsrs.MemoryState
+	day, elapsed := 0, 0
+	for _, tc := range []struct {
+		name string
+		// recall is added to the retrievability to get the recall draw.
+		recall  float64
+		draws   []float64
+		ratings []fsrs.Rating
+		cost    float64
+		lapses  uint64
+	}{
+		{"learned", 0, []float64{0.75, 0, 0, 0}, []fsrs.Rating{hard, again, good, good}, 2 + 1 + 4 + 4, 0},
+		{"recalled", -0.001, []float64{0.75}, []fsrs.Rating{easy}, 128, 0},
+		{"forgotten", 0.001, []float64{0, 0}, []fsrs.Rating{again, hard, good}, 16 + 512 + 1024, 1},
+	} {
+		draws = nil
+		if memory != nil {
+			draws = append(draws, params.ForgettingCurve(float64(elapsed), memory.Stability)+tc.recall)
+		}
+		draws = append(draws, tc.draws...)
+		var state fsrs.ItemState
+		for i, rating := range tc.ratings {
+			days := uint64(0)
+			if i == 0 {
+				days = uint64(elapsed)
+			}
+			state = params.NextState(memory, params.RequestRetention, days, rating)
+			memory = &state.Memory
+		}
+
+		s.runDay(day)
+		card := s.result.Cards[0]
+		if len(draws) != 0 {
+			t.Fatalf("%s: %d scripted draws left", tc.name, len(draws))
+		}
+		if got := (fsrs.MemoryState{Stability: card.Stability, Difficulty: card.Difficulty}); got != *memory {
+			t.Fatalf("%s: memory = %+v, want %+v", tc.name, got, *memory)
+		}
+		if got := s.result.CostPerDay[day]; got != tc.cost {
+			t.Errorf("%s: cost = %v, want %v", tc.name, got, tc.cost)
+		}
+		if card.Lapses != tc.lapses {
+			t.Errorf("%s: lapses = %d, want %d", tc.name, card.Lapses, tc.lapses)
+		}
+		elapsed = int(max(math.Round(state.Interval), 1))
+		day += elapsed
+		if card.Due != float64(day) {
+			t.Fatalf("%s: due day = %v, want %d", tc.name, card.Due, day)
+		}
+	}
+}
+
+func TestSimulateUsesClippedWeights(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DeckSize = 50
+	cfg.LearnSpan = 60
+	params := fsrs.DefaultParam()
+	// Away from a retention of 0.9, intervals depend on the decay weight.
+	params.RequestRetention = 0.8
+	params.W[20] = 2
+	clipped := fsrs.NewFSRS(params).Parameters
+	if clipped.W[20] == params.W[20] {
+		t.Fatal("W[20] was not clipped, so this test proves nothing")
+	}
+
+	got := mustSimulate(t, cfg, params, 5)
+	if want := mustSimulate(t, cfg, clipped, 5); !reflect.DeepEqual(got, want) {
+		t.Error("out-of-range weights were not clipped")
+	}
+	// Recall falls to the requested retention within half a day, the rounding
+	// error, of the scheduled interval.
+	const slack = 0.5 + 1e-9
+	for i, card := range got.Cards {
+		before := clipped.ForgettingCurve(max(card.Interval-slack, 0), card.Stability)
+		after := clipped.ForgettingCurve(card.Interval+slack, card.Stability)
+		if after > params.RequestRetention || (card.Interval > 1 && before < params.RequestRetention) {
+			t.Errorf("card %d: interval %v does not reach retention %v", i, card.Interval, params.RequestRetention)
+		}
+	}
+}
+
+func TestRunDayStudyOrder(t *testing.T) {
+	cfg := fixedRatingConfig(4, 1)
+	params := fsrs.DefaultParam()
+	var s *simulation
+	var order []int
+	record := func() {
+		for i, card := range s.result.Cards {
+			if card.Reps > 0 && !slices.Contains(order, i) {
+				order = append(order, i)
+			}
+		}
+	}
+	s = newSimulation(&cfg, &params, func() float64 {
+		record()
+		return 0
+	})
+	// Card 0 stays new. Cards 2 and 3 share a 0.01 step of difficulty.
+	for i, difficulty := range map[int]float64{1: 2.02, 2: 2.009, 3: 2} {
+		s.result.Cards[i] = Card{State: fsrs.Review, Stability: 5, Difficulty: difficulty, LastDate: -5, Interval: 5}
+	}
+	s.dueByDay[0] = []int{0, 3, 1, 2}
+
+	s.runDay(0)
+	record()
+	if want := []int{2, 3, 1, 0}; !slices.Equal(order, want) {
+		t.Errorf("study order = %v, want %v", order, want)
+	}
+	// Every card was just studied, so each one counts as fully memorized.
+	if got := s.result.MemorizedCountPerDay[0]; got != 4 {
+		t.Errorf("memorized = %v, want 4", got)
 	}
 }
