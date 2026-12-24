@@ -21,8 +21,10 @@ const noFirstRating fsrs.Rating = 0
 //
 // The steps end after stepCount Good ratings without an Again in between, on
 // an Easy, or after maxStepDraws ratings. Hard neither completes a step nor
-// resets the count. Each rating calls draw once, for a value in [0, 1), and
-// selects from the transitions row of the previous rating.
+// resets the count. As in fsrs-rs, the step completed by a first Good or Easy
+// lowers the target for good: a later Again resets only the sampled ratings,
+// so Good, Again, Good completes two steps. Each rating calls draw once, for a
+// value in [0, 1), and selects from the transitions row of the previous rating.
 //
 // costs and transitions must come from a valid Config.
 //
