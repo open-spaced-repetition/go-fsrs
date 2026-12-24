@@ -525,46 +525,46 @@ func stepBackward(p *runtimeParams, c *stepCache, gOutS, gOutD, gRExtra float64,
 	return gStateS, gStateD
 }
 
-// prefixLossAndGrad replays the history of one item, scores its current review,
-// and accumulates the BCE parameter gradients into gw. The gradient of the L2
-// penalty is added separately by the training loop.
-func prefixLossAndGrad(p *runtimeParams, item FSRSItem, weight float64, gw []float64) (loss float64, predicted float64) {
-	caches := make([]stepCache, 0, len(item.Reviews))
-	return prefixLossAndGradInto(p, item, weight, gw, &caches)
-}
-
-// prefixLossAndGradInto is prefixLossAndGrad with a caller-owned cache buffer,
-// so the training loop does not allocate per item.
-func prefixLossAndGradInto(p *runtimeParams, item FSRSItem, weight float64, gw []float64, cacheBuffer *[]stepCache) (loss float64, predicted float64) {
-	if len(item.Reviews) < 2 {
-		return 0, 0
+// chainLossAndGradInto replays one chain, scores every weighted review, and
+// accumulates the BCE parameter gradients into gw. The gradient of the L2
+// penalty is added separately by the training loop. The cache buffer is owned
+// by the caller, so the training loop does not allocate per chain.
+func chainLossAndGradInto(p *runtimeParams, chain *reviewChain, gw []float64, cacheBuffer *[]stepCache) float64 {
+	if len(chain.reviews) < 2 {
+		return 0
 	}
 
-	history := item.Reviews[:len(item.Reviews)-1]
+	last := len(chain.reviews) - 1
 	state := MemoryState{}
 	caches := (*cacheBuffer)[:0]
-
-	for i, review := range history {
+	for i, review := range chain.reviews[:last] {
 		next, cache := stepForward(p, state, float64(review.DeltaT), int(review.Rating), i)
 		state = next
 		caches = append(caches, cache)
 	}
 	*cacheBuffer = caches
 
-	current := item.Reviews[len(item.Reviews)-1]
-	curve := curveForward(p, float64(current.DeltaT), state.Stability)
-	label := 0.0
-	if current.Rating > 1 {
-		label = 1
-	}
-
-	loss, gR := bceLossAndGradR(curve.retrievability, label, weight)
+	curve := curveForward(p, float64(chain.reviews[last].DeltaT), state.Stability)
+	loss, gR := bceLossAndGradR(curve.retrievability, recallLabel(chain.reviews[last]), chain.weights[last])
 	gS := curveBackward(p, curve, gR, gw)
 	gD := 0.0
 
-	for i := len(caches) - 1; i >= 0; i-- {
-		gS, gD = stepBackward(p, &caches[i], gS, gD, 0, gw)
+	for i := last - 1; i >= 0; i-- {
+		// The first review is never scored: nothing precedes it.
+		gR = 0
+		if i > 0 && chain.weights[i] != 0 {
+			var stepLoss float64
+			stepLoss, gR = bceLossAndGradR(caches[i].retrievability, recallLabel(chain.reviews[i]), chain.weights[i])
+			loss += stepLoss
+		}
+		gS, gD = stepBackward(p, &caches[i], gS, gD, gR, gw)
 	}
+	return loss
+}
 
-	return loss, curve.retrievability
+func recallLabel(review FSRSReview) float64 {
+	if review.Rating > 1 {
+		return 1
+	}
+	return 0
 }

@@ -61,11 +61,12 @@ func BenchmarkBatchGradient(b *testing.B) {
 
 	for _, workers := range []int{1, 6, 12} {
 		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
-			w := newBatchGradientWorkers(len(batch), workers)
+			chains := itemChains(batch...)
+			w := newBatchGradientWorkers(len(chains), workers)
 			grad := make([]float64, NumParams)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				w.lossAndGrad(&p, batch, grad)
+				w.lossAndGrad(&p, chains, grad)
 			}
 		})
 	}

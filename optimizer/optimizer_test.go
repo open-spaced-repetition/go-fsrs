@@ -1700,11 +1700,11 @@ func TestTrainImprovesOverDefault(t *testing.T) {
 
 	// Exact pins: deleting the per-epoch mean or the L2 accumulation
 	// rescales these values and fails here.
-	if !trainedApproxEqual(result.BestLoss, 10.117650274392178, 1e-9) {
-		t.Errorf("BestLoss = %.17g, want pinned 10.117650274392178", result.BestLoss)
+	if !trainedApproxEqual(result.BestLoss, 10.137133089342431, 1e-9) {
+		t.Errorf("BestLoss = %.17g, want pinned 10.137133089342431", result.BestLoss)
 	}
-	if !trainedApproxEqual(result.FinalLoss, 10.117650274392178, 1e-9) {
-		t.Errorf("FinalLoss = %.17g, want pinned 10.117650274392178", result.FinalLoss)
+	if !trainedApproxEqual(result.FinalLoss, 10.137133089342431, 1e-9) {
+		t.Errorf("FinalLoss = %.17g, want pinned 10.137133089342431", result.FinalLoss)
 	}
 
 	// Contradictory prefixes at lr=2 make the best epoch non-final:
@@ -1719,15 +1719,16 @@ func TestTrainImprovesOverDefault(t *testing.T) {
 	contraConfig.NumEpochs = 6
 	contraConfig.BatchSize = 1
 	contraConfig.LearningRate = 2
+	contraConfig.Seed = 3
 	contraResult, err := Train(contraItems, contraConfig)
 	if err != nil {
 		t.Fatalf("Train contradictory: %v", err)
 	}
-	if !trainedApproxEqual(contraResult.BestLoss, 1.2981329821918219, 1e-9) {
-		t.Errorf("contradictory BestLoss = %.17g, want pinned 1.2981329821918219 (best epoch, not final)", contraResult.BestLoss)
+	if !trainedApproxEqual(contraResult.BestLoss, 1.3966194247242809, 1e-9) {
+		t.Errorf("contradictory BestLoss = %.17g, want pinned 1.3966194247242809 (best epoch, not final)", contraResult.BestLoss)
 	}
-	if !trainedApproxEqual(contraResult.FinalLoss, 1.3621915038216501, 1e-9) {
-		t.Errorf("contradictory FinalLoss = %.17g, want pinned 1.3621915038216501", contraResult.FinalLoss)
+	if !trainedApproxEqual(contraResult.FinalLoss, 1.4530439828356436, 1e-9) {
+		t.Errorf("contradictory FinalLoss = %.17g, want pinned 1.4530439828356436", contraResult.FinalLoss)
 	}
 	if contraResult.BestLoss >= contraResult.FinalLoss {
 		t.Errorf("contradictory BestLoss %v >= FinalLoss %v, want best epoch before final", contraResult.BestLoss, contraResult.FinalLoss)
@@ -1735,7 +1736,7 @@ func TestTrainImprovesOverDefault(t *testing.T) {
 	// The returned parameters are the best-epoch snapshot (a copy), not
 	// the final epoch's: unconditional bestParams assignment or aliasing
 	// model.W would report different (final-epoch) values here.
-	wantContraParams := []float64{0.21199999999999999, 1.2930999999999999, 1.2930999999999999, 8.2956000000000003, 6.7964898462884884, 0.51421415289864514, 3.0194000000000001, 0.001, 1.469553713723585, 0.15492248079306478, 0.5015509682663879, 1.4835, 0.061400000000000003, 0.26290000000000002, 1.6483000000000001, 0.60140000000000005, 1.8729, 0.54249999999999998, 0.091200000000000003, 0.065799999999999997, 0.10000000000000001}
+	wantContraParams := []float64{0.21199999999999999, 1.2930999999999999, 2.4126817797127669, 8.2956000000000003, 6.8091563419085208, 0.49306886314361459, 3.0194000000000001, 0.001, 1.5526957055727053, 0.24096788935341035, 0.41504197225114065, 1.4835, 0.061400000000000003, 0.26290000000000002, 1.6483000000000001, 0.60140000000000005, 1.8729, 0.54249999999999998, 0.091200000000000003, 0.065799999999999997, 0.10000000000000001}
 	if len(contraResult.Parameters) != len(wantContraParams) {
 		t.Fatalf("contradictory params length = %d, want %d", len(contraResult.Parameters), len(wantContraParams))
 	}
@@ -1858,8 +1859,8 @@ func TestTrainBasic(t *testing.T) {
 		}
 	}
 
-	// Partial final batch: ItemsProcessed advances by the actual batch
-	// length (2, then 1), not by config.BatchSize (which would give 2, 4).
+	// Partial batch: ItemsProcessed advances by the actual batch length
+	// (1, then 2 in this seed's visiting order), not by config.BatchSize.
 	partialConfig := DefaultTrainingConfig()
 	partialConfig.NumEpochs = 2
 	partialConfig.BatchSize = 2
@@ -1870,9 +1871,9 @@ func TestTrainBasic(t *testing.T) {
 		t.Fatalf("TrainWithProgress partial batch: %v", err)
 	}
 	wantPartial := []ProgressState{
-		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 3},
+		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 1, ItemsTotal: 3},
 		{Epoch: 1, EpochTotal: 2, ItemsProcessed: 3, ItemsTotal: 3},
-		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 2, ItemsTotal: 3},
+		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 1, ItemsTotal: 3},
 		{Epoch: 2, EpochTotal: 2, ItemsProcessed: 3, ItemsTotal: 3},
 	}
 	if len(states) != len(wantPartial) {
@@ -1902,13 +1903,13 @@ func TestTrainBasic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train oracle: %v", err)
 	}
-	if !trainedApproxEqual(oracleResult.BestLoss, 0.096232622033768422, 1e-12) {
-		t.Errorf("oracle BestLoss = %.17g, want pinned 0.096232622033768422", oracleResult.BestLoss)
+	if !trainedApproxEqual(oracleResult.BestLoss, 0.095275609000171749, 1e-12) {
+		t.Errorf("oracle BestLoss = %.17g, want pinned 0.095275609000171749", oracleResult.BestLoss)
 	}
-	if !trainedApproxEqual(oracleResult.FinalLoss, 0.096232622033768422, 1e-12) {
-		t.Errorf("oracle FinalLoss = %.17g, want pinned 0.096232622033768422", oracleResult.FinalLoss)
+	if !trainedApproxEqual(oracleResult.FinalLoss, 0.095275609000171749, 1e-12) {
+		t.Errorf("oracle FinalLoss = %.17g, want pinned 0.095275609000171749", oracleResult.FinalLoss)
 	}
-	wantOracleParams := []float64{0.2899899049548891, 1.4068014141718628, 2.4120847957335783, 8.427672701842564, 6.405403824663565, 0.8407215919531521, 3.0194, 0.001, 1.8994285156047557, 0.17463251482648434, 0.827062258661034, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8623309826453625, 0.5425, 0.0912, 0.0658, 0.1597690640098509}
+	wantOracleParams := []float64{0.31951975110238173, 1.3932251519667307, 2.382483507391445, 8.4435281655810801, 6.4152207846048741, 0.83831804325975035, 3.0194000000000001, 0.001, 1.8846238282962748, 0.17400176716835816, 0.80560352878831809, 1.4835, 0.061400000000000003, 0.26290000000000002, 1.6483000000000001, 0.60140000000000005, 1.8698242048556188, 0.54249999999999998, 0.091200000000000003, 0.065799999999999997, 0.16302416583653159}
 	if len(oracleResult.Parameters) != len(wantOracleParams) {
 		t.Fatalf("oracle params length = %d, want %d", len(oracleResult.Parameters), len(wantOracleParams))
 	}
@@ -1929,11 +1930,11 @@ func TestTrainBasic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Train wide oracle: %v", err)
 	}
-	if !trainedApproxEqual(wideOracleResult.BestLoss, 0.19568944363131924, 1e-12) {
-		t.Errorf("wide oracle BestLoss = %.17g, want pinned 0.19568944363131924", wideOracleResult.BestLoss)
+	if !trainedApproxEqual(wideOracleResult.BestLoss, 0.19212734579095306, 1e-12) {
+		t.Errorf("wide oracle BestLoss = %.17g, want pinned 0.19212734579095306", wideOracleResult.BestLoss)
 	}
-	if !trainedApproxEqual(wideOracleResult.FinalLoss, 0.19568944363131924, 1e-12) {
-		t.Errorf("wide oracle FinalLoss = %.17g, want pinned 0.19568944363131924", wideOracleResult.FinalLoss)
+	if !trainedApproxEqual(wideOracleResult.FinalLoss, 0.19212734579095306, 1e-12) {
+		t.Errorf("wide oracle FinalLoss = %.17g, want pinned 0.19212734579095306", wideOracleResult.FinalLoss)
 	}
 }
 
@@ -1994,7 +1995,7 @@ func TestTrainWithInitialStability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TrainWithInitialStability gamma=1000: %v", err)
 	}
-	for i, want := range []float64{0.55339523002908109, 1.0533549196703367, 1.9465981785083515, 5.0533352123493618} {
+	for i, want := range []float64{0.55339798316999234, 1.0533673818570248, 1.9466057026477017, 5.0532583004452158} {
 		if !approxEqual(gammaResult.Parameters[i], want, 1e-9) {
 			t.Errorf("gamma=1000 W[%d] = %.17g, want pinned %v (S0-anchored L2)", i, gammaResult.Parameters[i], want)
 		}
@@ -2344,9 +2345,9 @@ func TestComputeParametersWithProgress(t *testing.T) {
 	}
 
 	// Exact (current, total) sequence over 2 epochs: one call per batch,
-	// batches of 64, 64, 39 items; second-epoch currents are global
+	// batches of 39, 64, 64 items in visiting order; second-epoch currents are global
 	// (167 + processed), distinguishing Current() from ItemsProcessed.
-	wantCalls := [][2]int{{64, 334}, {128, 334}, {167, 334}, {231, 334}, {295, 334}, {334, 334}}
+	wantCalls := [][2]int{{39, 334}, {103, 334}, {167, 334}, {206, 334}, {270, 334}, {334, 334}}
 	if len(calls) != len(wantCalls) {
 		t.Fatalf("progress calls = %v, want %v", calls, wantCalls)
 	}
@@ -3122,11 +3123,11 @@ func TestTrainRejectsEmptyAndFilteredInput(t *testing.T) {
 	if lastState.ItemsTotal != 2 {
 		t.Errorf("mixed filtered ItemsTotal = %d, want 2 (filtered count)", lastState.ItemsTotal)
 	}
-	if !trainedApproxEqual(mixedResult.BestLoss, 0.10360005470718055, 1e-12) {
-		t.Errorf("mixed filtered BestLoss = %.17g, want pinned 0.10360005470718055", mixedResult.BestLoss)
+	if !trainedApproxEqual(mixedResult.BestLoss, 0.10357611696070501, 1e-12) {
+		t.Errorf("mixed filtered BestLoss = %.17g, want pinned 0.10357611696070501", mixedResult.BestLoss)
 	}
-	if !trainedApproxEqual(mixedResult.FinalLoss, 0.10360005470718055, 1e-12) {
-		t.Errorf("mixed filtered FinalLoss = %.17g, want pinned 0.10360005470718055", mixedResult.FinalLoss)
+	if !trainedApproxEqual(mixedResult.FinalLoss, 0.10669689780588019, 1e-12) {
+		t.Errorf("mixed filtered FinalLoss = %.17g, want pinned 0.10669689780588019", mixedResult.FinalLoss)
 	}
 }
 
@@ -3752,8 +3753,8 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 
 	gradSequential := make([]float64, NumParams)
 	gradParallel := make([]float64, NumParams)
-	lossSequential := sequential.lossAndGrad(&p, batch, gradSequential)
-	lossParallel := parallel.lossAndGrad(&p, batch, gradParallel)
+	lossSequential := sequential.lossAndGrad(&p, itemChains(batch...), gradSequential)
+	lossParallel := parallel.lossAndGrad(&p, itemChains(batch...), gradParallel)
 
 	if !almostEqual(lossSequential, lossParallel, 1e-12) {
 		t.Errorf("loss sequential = %v, parallel = %v", lossSequential, lossParallel)
@@ -3785,7 +3786,7 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 
 	// Reuse: a second call on the same workers and grad buffer must reproduce
 	// the oracle result (chunk buffers are reused across calls).
-	lossAgain := sequential.lossAndGrad(&p, batch, gradSequential)
+	lossAgain := sequential.lossAndGrad(&p, itemChains(batch...), gradSequential)
 	if !almostEqual(lossAgain, wantLoss, batchOracleTol) {
 		t.Errorf("second-call loss = %v, independent oracle = %v", lossAgain, wantLoss)
 	}
@@ -3794,7 +3795,7 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 			t.Errorf("W[%d] second call = %v, independent oracle = %v", i, gradSequential[i], wantGrad[i])
 		}
 	}
-	lossParallelAgain := parallel.lossAndGrad(&p, batch, gradParallel)
+	lossParallelAgain := parallel.lossAndGrad(&p, itemChains(batch...), gradParallel)
 	if !almostEqual(lossParallelAgain, wantLoss, batchOracleTol) {
 		t.Errorf("parallel second-call loss = %v, independent oracle = %v", lossParallelAgain, wantLoss)
 	}
@@ -3817,7 +3818,7 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 		"sequential": {sequential, gradSequential},
 		"parallel":   {parallel, gradParallel},
 	} {
-		gotLoss := w.workers.lossAndGrad(&p, smallBatch, w.grad)
+		gotLoss := w.workers.lossAndGrad(&p, itemChains(smallBatch...), w.grad)
 		if !almostEqual(gotLoss, smallWantLoss, batchOracleTol) {
 			t.Errorf("%s small-batch loss = %v, independent oracle = %v", name, gotLoss, smallWantLoss)
 		}
@@ -3841,14 +3842,14 @@ func TestBatchGradientParallelMatchesSequential(t *testing.T) {
 		fn()
 	}
 	expectLossPanic("grad length", "grad has 20 values, want 21", func() {
-		sequential.lossAndGrad(&p, batch, make([]float64, NumParams-1))
+		sequential.lossAndGrad(&p, itemChains(batch...), make([]float64, NumParams-1))
 	})
 	bigBatch := make([]WeightedFSRSItem, 129)
 	for i := range bigBatch {
 		bigBatch[i] = batch[i%len(batch)]
 	}
 	expectLossPanic("capacity", "exceeds batchGradientWorkers capacity", func() {
-		sequential.lossAndGrad(&p, bigBatch, gradSequential)
+		sequential.lossAndGrad(&p, itemChains(bigBatch...), gradSequential)
 	})
 }
 

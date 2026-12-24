@@ -346,7 +346,7 @@ func TestLaneGradientMatchesScalar(t *testing.T) {
 					expectedLane = false
 				}
 			}
-			rows := buildLaneRows(group, idxs, ws)
+			rows := buildLaneRows(itemChains(group...), idxs, ws)
 			gotLoss, ok := trajectoryGradient(p, rows, ws)
 			if !ok {
 				if expectedLane {
@@ -354,7 +354,7 @@ func TestLaneGradientMatchesScalar(t *testing.T) {
 				}
 				t.Logf("%s group start=%d: cancellation fallback engaged; comparing chunk path instead", ps.name, start)
 				chunk := &batchGradientChunk{grad: make([]float64, NumParams)}
-				processChunkItems(p, group, chunk)
+				processChunk(p, itemChains(group...), chunk)
 				var chunkGrad [NumParams]float64
 				copy(chunkGrad[:], chunk.grad)
 				assertScaledClose(t, ps.name, chunkGrad, wantGrad, 1e-4)
@@ -424,23 +424,23 @@ func TestLaneSuccessCancellationFallback(t *testing.T) {
 	items := []WeightedFSRSItem{trigger, triggerB, normal}
 
 	ws := newLaneWorkspace(laneWidth())
-	rows := buildLaneRows(items, []int{0, 1, 2}, ws)
+	rows := buildLaneRows(itemChains(items...), []int{0, 1, 2}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); ok {
 		t.Fatalf("expected cancellation fallback (ok=false) for the trigger group")
 	}
-	normalRows := buildLaneRows([]WeightedFSRSItem{normal}, []int{0}, ws)
+	normalRows := buildLaneRows(itemChains(normal), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, normalRows, ws); !ok {
 		t.Fatalf("expected lane path (ok=true) for the non-trigger group")
 	}
 
-	// processChunkItems stable-sorts by history length before grouping
+	// processChunk stable-sorts by history length before grouping
 	// (normal len 3 < trigger len 32; trigger before triggerB by
 	// stability), so the oracle must accumulate in that order — with
 	// three items the association order changes the bits, pinning the
 	// sorted-order fallback accumulation.
 	wantGrad, wantLoss := laneOracle(&p, []WeightedFSRSItem{normal, trigger, triggerB})
 	chunk := &batchGradientChunk{grad: make([]float64, NumParams)}
-	processChunkItems(&p, items, chunk)
+	processChunk(&p, itemChains(items...), chunk)
 	for i := range wantGrad {
 		if math.Float64bits(chunk.grad[i]) != math.Float64bits(wantGrad[i]) {
 			t.Errorf("fallback grad[%d]: bits %#016x, want scalar bits %#016x", i, math.Float64bits(chunk.grad[i]), math.Float64bits(wantGrad[i]))
@@ -466,7 +466,7 @@ func TestLaneSuccessCancellationFallback(t *testing.T) {
 	}
 	items2 = append(items2, laneNext, laneNext)
 	chunk2 := &batchGradientChunk{grad: make([]float64, NumParams)}
-	processChunkItems(&pOff, items2, chunk2)
+	processChunk(&pOff, itemChains(items2...), chunk2)
 	wantGrad2, wantLoss2 := laneOracle(&pOff, items2)
 	var gotGrad2 [NumParams]float64
 	copy(gotGrad2[:], chunk2.grad)
@@ -493,7 +493,7 @@ func TestBatchGradientSIMDMatchesScalar(t *testing.T) {
 
 	workers := newBatchGradientWorkers(len(items), 4)
 	grad := make([]float64, NumParams)
-	loss := workers.lossAndGrad(&p, items, grad)
+	loss := workers.lossAndGrad(&p, itemChains(items...), grad)
 	// The lane path must actually run: at least one chunk carries a
 	// lane workspace (a scalar-bypass regression stays within the
 	// parity tolerances above and would pass without this assert).
@@ -516,7 +516,7 @@ func TestBatchGradientSIMDMatchesScalar(t *testing.T) {
 
 	// Determinism: a second run must be bit-identical under the experiment build.
 	grad2 := make([]float64, NumParams)
-	loss2 := workers.lossAndGrad(&p, items, grad2)
+	loss2 := workers.lossAndGrad(&p, itemChains(items...), grad2)
 	if math.Float64bits(loss2) != math.Float64bits(loss) {
 		t.Errorf("determinism: loss bits differ across runs (%#016x vs %#016x)", math.Float64bits(loss), math.Float64bits(loss2))
 	}
@@ -575,7 +575,7 @@ func TestLaneSortStableOrder(t *testing.T) {
 		mk(3), mk(2), mk(3), mk(2), mk(3), mk(2), mk(3), mk(2),
 	}
 	chunk := &batchGradientChunk{grad: make([]float64, NumParams)}
-	processChunkItems(&p, items, chunk)
+	processChunk(&p, itemChains(items...), chunk)
 	ws := chunk.laneWS.(*laneWorkspace)
 	want := []int{1, 3, 5, 7, 9, 11, 13, 15, 0, 2, 4, 6, 8, 10, 12, 14}
 	if len(ws.order) != len(want) {
@@ -603,7 +603,7 @@ func TestLaneShortOffDt0Masks(t *testing.T) {
 		for i := range idxs {
 			idxs[i] = i
 		}
-		rows := buildLaneRows(items, idxs, ws)
+		rows := buildLaneRows(itemChains(items...), idxs, ws)
 		gotLoss, ok := trajectoryGradient(p, rows, ws)
 		if !ok {
 			t.Fatalf("%s: expected lane path (ok=true)", name)
@@ -635,7 +635,7 @@ func TestLaneShortOffDt0Masks(t *testing.T) {
 	// expm1 == 0 must trip the cancellation fallback (ok=false). A
 	// t-gated successM mutant would take the lane path instead.
 	dt0Success := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{0, 3}, [2]uint32{2, 3})
-	rowsSOS := buildLaneRows([]WeightedFSRSItem{dt0Success}, []int{0}, ws)
+	rowsSOS := buildLaneRows(itemChains(dt0Success), []int{0}, ws)
 	if _, ok := trajectoryGradient(&pOff, rowsSOS, ws); ok {
 		t.Fatalf("shortOff dt0 success: expected cancellation fallback (ok=false)")
 	}
@@ -645,7 +645,7 @@ func TestLaneEmptyRowsZeroGW(t *testing.T) {
 	p := newRuntimeParams(defaultParameters, true)
 	ws := newLaneWorkspace(laneWidth())
 	items := []WeightedFSRSItem{laneItem(1.0, [2]uint32{0, 3}, [2]uint32{5, 3}, [2]uint32{10, 4})}
-	rows := buildLaneRows(items, []int{0}, ws)
+	rows := buildLaneRows(itemChains(items...), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); !ok {
 		t.Fatalf("expected lane path for the seeding group")
 	}
@@ -670,14 +670,14 @@ func TestLaneForgottenTinyComplementFallback(t *testing.T) {
 	// base near 1.0 loses ~1e-3 relative accuracy there.
 	clamped := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{1, 1})
 	ws := newLaneWorkspace(laneWidth())
-	rows := buildLaneRows([]WeightedFSRSItem{clamped}, []int{0}, ws)
+	rows := buildLaneRows(itemChains(clamped), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); ok {
 		t.Fatalf("expected tiny-complement fallback (ok=false) for SMax-clamped forgotten DeltaT=1")
 	}
 	// Negative control: the same forgotten DeltaT=1 without the
 	// clamp (complR ~5e-3 > 1e-3) stays on the lane path.
 	fresh := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{1, 1})
-	rows = buildLaneRows([]WeightedFSRSItem{fresh}, []int{0}, ws)
+	rows = buildLaneRows(itemChains(fresh), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); !ok {
 		t.Fatalf("expected lane path (ok=true) for unclamped forgotten DeltaT=1")
 	}
@@ -685,14 +685,14 @@ func TestLaneForgottenTinyComplementFallback(t *testing.T) {
 	// stays on the lane path — pins the 0.001 threshold from above
 	// (raising it to 0.01 would spuriously trip here).
 	above := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{1000, 1})
-	rows = buildLaneRows([]WeightedFSRSItem{above}, []int{0}, ws)
+	rows = buildLaneRows(itemChains(above), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); !ok {
 		t.Fatalf("expected lane path (ok=true) for forgotten complR above the 0.001 threshold")
 	}
 	// The fallback recomputes bit-exactly with the scalar kernel.
 	wantGrad, wantLoss := laneOracle(&p, []WeightedFSRSItem{clamped})
 	chunk := &batchGradientChunk{grad: make([]float64, NumParams)}
-	processChunkItems(&p, []WeightedFSRSItem{clamped}, chunk)
+	processChunk(&p, itemChains(clamped), chunk)
 	for i := range wantGrad {
 		if math.Float64bits(chunk.grad[i]) != math.Float64bits(wantGrad[i]) {
 			t.Errorf("forgotten-tiny grad[%d]: bits %#016x, want scalar bits %#016x", i, math.Float64bits(chunk.grad[i]), math.Float64bits(wantGrad[i]))
@@ -712,7 +712,7 @@ func TestLaneFlooredShortArm(t *testing.T) {
 	// cancellation-fallback groups, where the scalar kernel masked it.
 	item := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{100000, 4}, [2]uint32{0, 2}, [2]uint32{100000, 3})
 	ws := newLaneWorkspace(laneWidth())
-	rows := buildLaneRows([]WeightedFSRSItem{item}, []int{0}, ws)
+	rows := buildLaneRows(itemChains(item), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); !ok {
 		t.Fatalf("expected lane path (ok=true) for floored short-arm fixture")
 	}
@@ -736,7 +736,7 @@ func TestLaneFlooredShortArm(t *testing.T) {
 	// of holding it, which the mask assert alone cannot see.
 	wantGrad, wantLoss := laneOracle(&p, []WeightedFSRSItem{item})
 	chunk := &batchGradientChunk{grad: make([]float64, NumParams)}
-	processChunkItems(&p, []WeightedFSRSItem{item}, chunk)
+	processChunk(&p, itemChains(item), chunk)
 	var gotGrad [NumParams]float64
 	copy(gotGrad[:], chunk.grad)
 	assertScaledClose(t, "floored", gotGrad, wantGrad, 1e-4)
@@ -753,7 +753,7 @@ func TestLaneForgottenBandFallback(t *testing.T) {
 	// from 1e-4).
 	item := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{200, 1})
 	ws := newLaneWorkspace(laneWidth())
-	rows := buildLaneRows([]WeightedFSRSItem{item}, []int{0}, ws)
+	rows := buildLaneRows(itemChains(item), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); ok {
 		t.Fatalf("expected tiny-complement fallback (ok=false) for complR in [1e-4, 1e-3) band")
 	}
@@ -766,7 +766,7 @@ func TestLaneForgottenDt0StaysLane(t *testing.T) {
 	// cancellation exists at t=0; the failure floor handles them).
 	item := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{0, 1})
 	ws := newLaneWorkspace(laneWidth())
-	rows := buildLaneRows([]WeightedFSRSItem{item}, []int{0}, ws)
+	rows := buildLaneRows(itemChains(item), []int{0}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); !ok {
 		t.Fatalf("expected lane path (ok=true) for forgotten DeltaT=0")
 	}
@@ -783,7 +783,7 @@ func TestLaneForgottenGuardMixedRow(t *testing.T) {
 	forgotten := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{0, 3}, [2]uint32{0, 3}, [2]uint32{0, 3}, [2]uint32{100, 1})
 	recalled := laneItem(1.0, [2]uint32{0, 3}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{100000, 4}, [2]uint32{200, 3})
 	ws := newLaneWorkspace(laneWidth())
-	rows := buildLaneRows([]WeightedFSRSItem{forgotten, recalled}, []int{0, 1}, ws)
+	rows := buildLaneRows(itemChains(forgotten, recalled), []int{0, 1}, ws)
 	if _, ok := trajectoryGradient(&p, rows, ws); !ok {
 		t.Fatalf("expected lane path (ok=true) for mixed row (recalled tiny lane must not trip forgotten guard)")
 	}
@@ -793,13 +793,13 @@ func TestLaneSingleLaneGatesParity(t *testing.T) {
 	p := newRuntimeParams(defaultParameters, true)
 	parity := func(name string, item WeightedFSRSItem) {
 		ws := newLaneWorkspace(laneWidth())
-		rows := buildLaneRows([]WeightedFSRSItem{item}, []int{0}, ws)
+		rows := buildLaneRows(itemChains(item), []int{0}, ws)
 		if _, ok := trajectoryGradient(&p, rows, ws); !ok {
 			t.Fatalf("%s: expected lane path (ok=true)", name)
 		}
 		wantGrad, wantLoss := laneOracle(&p, []WeightedFSRSItem{item})
 		chunk := &batchGradientChunk{grad: make([]float64, NumParams)}
-		processChunkItems(&p, []WeightedFSRSItem{item}, chunk)
+		processChunk(&p, itemChains(item), chunk)
 		var gotGrad [NumParams]float64
 		copy(gotGrad[:], chunk.grad)
 		assertScaledClose(t, name, gotGrad, wantGrad, 1e-4)
@@ -863,7 +863,7 @@ func TestLaneWorkspaceReuse(t *testing.T) {
 	for _, enableShort := range []bool{true, false} {
 		p := newRuntimeParams(defaultParameters, enableShort)
 		run := func(item WeightedFSRSItem, ws *laneWorkspace) ([NumParams]float64, float64) {
-			loss, ok := trajectoryGradient(&p, buildLaneRows([]WeightedFSRSItem{item}, []int{0}, ws), ws)
+			loss, ok := trajectoryGradient(&p, buildLaneRows(itemChains(item), []int{0}, ws), ws)
 			if !ok {
 				t.Fatal("unexpected scalar fallback")
 			}
