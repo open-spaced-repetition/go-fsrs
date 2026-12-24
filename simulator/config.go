@@ -18,6 +18,9 @@ import (
 // limit, since a saved math.MaxInt loses precision in JavaScript and does not
 // load on 32-bit platforms.
 //
+// Simulate does not apply the daily limits (LearnLimit, ReviewLimit,
+// NewCardsIgnoreReviewLimit, MaxCostPerDay) or SuspendAfterLapses yet.
+//
 // Config holds plain data only, so it stays comparable and can be
 // marshaled to JSON. Callbacks, such as a custom review priority or rating
 // cost, will be passed to the simulation functions instead of added here.
@@ -39,9 +42,8 @@ type Config struct {
 	// MaximumInterval caps the interval (in days) the simulator allows. It
 	// must be at least 1, the shortest interval the simulator schedules.
 	// The effective cap is the smaller of this value and the core
-	// Parameters.MaximumInterval (applied by the simulation loop,
-	// follow-up change). The one-day minimum takes precedence when the
-	// core value is below 1.
+	// Parameters.MaximumInterval, rounded down to whole days. The one-day
+	// minimum takes precedence when the core value is below 1.
 	MaximumInterval float64 `json:"MaximumInterval"`
 	// FirstRatingProb holds the probability of each first rating
 	// (Again, Hard, Good, Easy) for a new card. Entries must sum to 1
