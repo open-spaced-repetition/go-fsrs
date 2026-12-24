@@ -155,13 +155,14 @@ func computeBatchLoss(model *Model, items []WeightedFSRSItem) (float64, int) {
 	actual := make([]float64, 0, len(items))
 	weights := make([]float64, 0, len(items))
 	p := newRuntimeParams(model.W, model.EnableShortTerm)
+	predictor := prefixPredictor{p: &p}
 
 	for _, item := range items {
 		if len(item.Item.Reviews) < 2 {
 			continue
 		}
 
-		predicted = append(predicted, predictRetrievability(&p, item.Item))
+		predicted = append(predicted, predictor.predict(item.Item))
 
 		// Get actual label (1 if recalled, 0 if forgot)
 		label := 0.0
@@ -266,8 +267,9 @@ func fillPredictions(model *Model, items []FSRSItem, predicted, actual []float64
 		if end > len(items) {
 			end = len(items)
 		}
+		predictor := prefixPredictor{p: &p}
 		for i := start; i < end; i++ {
-			predicted[i] = predictRetrievability(&p, items[i])
+			predicted[i] = predictor.predict(items[i])
 			current := items[i].Current()
 			if current != nil && current.Rating > 1 {
 				actual[i] = 1.0

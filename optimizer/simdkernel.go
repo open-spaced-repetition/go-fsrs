@@ -17,6 +17,14 @@ import (
 // this target (4 on 128-bit vectors today; may widen with the toolchain).
 func laneWidth() int { return simd.BroadcastFloat32s(0).Len() }
 
+// lnMinProb32 and lnMaxProb32 bound ln(R) in the lane loss.
+var (
+	lnMinProb32 = float32(math.Log(minProbability))
+	lnMaxProb32 = float32(math.Log(maxProbability))
+)
+
+// bf broadcasts v. Use simd.Float32s{} for zero: bf(0) compiles to a
+// legacy SSE XORPS (Go 1.27), measured much slower with 256-bit lanes.
 func bf(v float32) simd.Float32s { return simd.BroadcastFloat32s(v) }
 func bi(v int32) simd.Int32s     { return simd.BroadcastInt32s(v) }
 func bu(v uint32) simd.Uint32s   { return simd.BroadcastUint32s(v) }
@@ -24,7 +32,7 @@ func bu(v uint32) simd.Uint32s   { return simd.BroadcastUint32s(v) }
 // expReduce32 splits x into k*ln2 + r with |r| <= ln2/2, using FMA steps
 // with a hi/lo split of ln2 (hi keeps the top 16 mantissa bits).
 func expReduce32(x simd.Float32s) (simd.Int32s, simd.Float32s) {
-	half := bf(-0.5).IfElse(x.Less(bf(0)), bf(0.5))
+	half := bf(-0.5).IfElse(x.Less(simd.Float32s{}), bf(0.5))
 	ki := x.Mul(bf(1.4426950408889634)).Add(half).ConvertToInt32()
 	kf := ki.ConvertToFloat32()
 	nkf := kf.Neg()
@@ -77,6 +85,20 @@ func expMinus1_32s(x simd.Float32s) simd.Float32s {
 	q := polyExpPrefix32(r)
 	scale := expScale32(ki)
 	return scale.MulAdd(q.Mul(r), scale.Sub(bf(1)))
+}
+
+// expAndCompl32s returns e^x and 1-e^x per lane from one shared range
+// reduction. The results are bit-identical to exp32s(x) and
+// expMinus1_32s(x).Neg().
+func expAndCompl32s(x simd.Float32s) (exp, compl simd.Float32s) {
+	x = x.Max(bf(-87)).Min(bf(88))
+	ki, r := expReduce32(x)
+	q := polyExpPrefix32(r)
+	scale := expScale32(ki)
+	one := bf(1)
+	exp = q.MulAdd(r, one).Mul(scale)
+	compl = scale.MulAdd(q.Mul(r), scale.Sub(one)).Neg()
+	return exp, compl
 }
 
 // log32s returns log(x) per lane with absolute error
@@ -234,7 +256,6 @@ func buildLaneRows(items []WeightedFSRSItem, idxs []int, ws *laneWorkspace) []la
 	}
 	for k := 0; k < height; k++ {
 		for j := range idxs {
-			it := items[idxs[j]]
 			revs := ws.laneRevs[j]
 			if k >= len(revs) {
 				if k == len(revs) {
@@ -248,15 +269,15 @@ func buildLaneRows(items []WeightedFSRSItem, idxs []int, ws *laneWorkspace) []la
 			if k == len(revs)-1 {
 				ws.rArr[j] = 0
 				if rev.Rating > 1 {
-					ws.wArr[j] = -float32(it.Weight)
+					ws.wArr[j] = -float32(items[idxs[j]].Weight)
 				} else {
-					ws.wArr[j] = float32(it.Weight)
+					ws.wArr[j] = float32(items[idxs[j]].Weight)
 				}
 			}
 		}
-		tV, _ := simd.LoadFloat32sPart(ws.tArr)
-		rV, _ := simd.LoadFloat32sPart(ws.rArr)
-		wV, _ := simd.LoadFloat32sPart(ws.wArr)
+		tV := simd.LoadFloat32s(ws.tArr)
+		rV := simd.LoadFloat32s(ws.rArr)
+		wV := simd.LoadFloat32s(ws.wArr)
 		rows = append(rows, laneReview{t: tV, rating: rV, weight: wV})
 	}
 	ws.rows = rows
@@ -277,14 +298,14 @@ func trajectoryGradient(p *runtimeParams, rows []laneReview, ws *laneWorkspace) 
 		ws.params = splatLaneParams(p)
 		ws.paramsSrc = p
 	}
-	lp := ws.params
-	zero := bf(0)
+	lp := &ws.params
+	zero := simd.Float32s{}
 	one := bf(1)
 	two := bf(2)
 	three := bf(3)
 	minProb := bf(float32(minProbability))
-	lnMinProb := bf(float32(math.Log(minProbability)))
-	lnMaxProb := bf(float32(math.Log(maxProbability)))
+	lnMinProb := bf(lnMinProb32)
+	lnMaxProb := bf(lnMaxProb32)
 
 	rating0 := rows[0].rating
 	initSRaw := lp.w[0]
@@ -303,20 +324,28 @@ func trajectoryGradient(p *runtimeParams, rows []laneReview, ws *laneWorkspace) 
 	height := len(rows)
 	for k := 1; k < height; k++ {
 		row := rows[k]
-		st := laneStep{}
+		// Fill the step in place. Reused slots keep stale branch fields,
+		// which the backward pass only reads under this step's has* flags.
+		if len(ws.steps) < cap(ws.steps) {
+			ws.steps = ws.steps[:len(ws.steps)+1]
+		} else {
+			ws.steps = append(ws.steps, laneStep{})
+		}
+		st := &ws.steps[len(ws.steps)-1]
 		st.s, st.d = s, d
 		st.invS = one.Div(s)
 		st.t = row.t.Max(zero)
 		st.rating = row.rating
 		st.base = st.t.Mul(st.invS).MulAdd(lp.factor, one)
+		var complR simd.Float32s
 		if maskAny(st.t.Greater(zero), ws) {
 			st.lnBase = log32s(st.base)
-			st.r = exp32s(st.lnBase.Mul(lp.decay))
+			st.r, complR = expAndCompl32s(st.lnBase.Mul(lp.decay))
 		} else {
+			st.lnBase = simd.Float32s{}
 			st.r = one
 		}
-		// Branch masks (computed before scoring so complR below can be
-		// gated on branch presence; reused by the transition blocks).
+		// Branch masks, reused by the transition blocks.
 		active := row.rating.Greater(zero)
 		isLapse := active.And(row.rating.Equal(one))
 		notLapse := active.And(row.rating.NotEqual(one))
@@ -338,11 +367,7 @@ func trajectoryGradient(p *runtimeParams, rows []laneReview, ws *laneWorkspace) 
 		hasForgotten := maskAny(row.weight.Greater(zero), ws)
 		// complR is the accurate 1-R: -expm1(ln R). The f32 subtraction
 		// 1-r loses relative accuracy when r is within f32 spacing of 1;
-		// expMinus1_32s of ln(R) keeps full relative accuracy.
-		var complR simd.Float32s
-		if hasForgotten || hasFailure || hasSuccess {
-			complR = expMinus1_32s(st.lnBase.Mul(lp.decay)).Neg()
-		}
+		// expAndCompl32s of ln(R) keeps full relative accuracy.
 		st.complR = complR
 		// Tiny-complement forgotten lanes (R within ~1e-3 of 1 after
 		// clamping to SMax) lose relative accuracy through the f32
@@ -376,7 +401,6 @@ func trajectoryGradient(p *runtimeParams, rows []laneReview, ws *laneWorkspace) 
 		lossVec = lossVec.Add(rowLoss.Masked(row.weight.NotEqual(zero)))
 
 		if k == height-1 {
-			ws.steps = append(ws.steps, st)
 			break
 		}
 
@@ -431,7 +455,6 @@ func trajectoryGradient(p *runtimeParams, rows []laneReview, ws *laneWorkspace) 
 		st.dLive = meanD.GreaterEqual(bf(float32(DMin))).And(meanD.LessEqual(bf(DMax)))
 		s = clamp32(nextS, float32(SMin), float32(SMax))
 		d = clamp32(meanD, float32(DMin), float32(DMax)).IfElse(active, d)
-		ws.steps = append(ws.steps, st)
 	}
 
 	gs := simd.Float32s{}

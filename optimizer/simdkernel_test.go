@@ -816,3 +816,74 @@ func TestLaneSingleLaneGatesParity(t *testing.T) {
 	// term of the lnS gate alone (no success lane in the row).
 	parity("shortOnly", laneItem(1.0, [2]uint32{0, 3}, [2]uint32{100000, 4}, [2]uint32{0, 1}, [2]uint32{100000, 3}))
 }
+
+func TestExpAndCompl32sMatchesSeparate(t *testing.T) {
+	w := laneWidth()
+	xs := make([]float32, w)
+	got, want := make([]float32, w), make([]float32, w)
+	for i := 0; i <= 90000; i += w {
+		for j := range xs {
+			// Cover the clamp edges and, densely, arguments near zero.
+			x := float32(-90 + 180*float64(i+j)/90000)
+			if (i/w)%2 == 1 {
+				x *= 1e-5
+			}
+			xs[j] = x
+		}
+		v := simd.LoadFloat32s(xs)
+		exp, compl := expAndCompl32s(v)
+		for _, c := range []struct {
+			name      string
+			got, want simd.Float32s
+		}{
+			{"exp", exp, exp32s(v)},
+			{"compl", compl, expMinus1_32s(v).Neg()},
+		} {
+			c.got.Store(got)
+			c.want.Store(want)
+			for j := range got {
+				if math.Float32bits(got[j]) != math.Float32bits(want[j]) {
+					t.Fatalf("%s(%v) = %v, want %v", c.name, xs[j], got[j], want[j])
+				}
+			}
+		}
+	}
+}
+
+// TestLaneWorkspaceReuse checks that stale fields in reused step slots
+// never leak into a later group: each group must give bit-identical
+// results on a fresh and on a dirty workspace.
+func TestLaneWorkspaceReuse(t *testing.T) {
+	groups := map[string]WeightedFSRSItem{
+		"success":  laneItem(1, [2]uint32{0, 3}, [2]uint32{2, 3}, [2]uint32{7, 4}, [2]uint32{20, 2}, [2]uint32{30, 1}),
+		"failure":  laneItem(0.5, [2]uint32{0, 2}, [2]uint32{5, 1}, [2]uint32{9, 1}, [2]uint32{12, 1}, [2]uint32{4, 3}),
+		"same-day": laneItem(0.7, [2]uint32{0, 3}, [2]uint32{0, 1}, [2]uint32{0, 3}, [2]uint32{0, 4}, [2]uint32{0, 3}),
+		"short":    laneItem(1, [2]uint32{0, 4}, [2]uint32{3, 3}),
+	}
+	for _, enableShort := range []bool{true, false} {
+		p := newRuntimeParams(defaultParameters, enableShort)
+		run := func(item WeightedFSRSItem, ws *laneWorkspace) ([NumParams]float64, float64) {
+			loss, ok := trajectoryGradient(&p, buildLaneRows([]WeightedFSRSItem{item}, []int{0}, ws), ws)
+			if !ok {
+				t.Fatal("unexpected scalar fallback")
+			}
+			return reduceLaneVec(&ws.gw, ws), loss
+		}
+		for dirtyName, dirty := range groups {
+			for name, item := range groups {
+				// Without short-term steps, same-day successes always
+				// take the scalar cancellation fallback.
+				if !enableShort && (name == "same-day" || dirtyName == "same-day") {
+					continue
+				}
+				ws := newLaneWorkspace(laneWidth())
+				run(dirty, ws)
+				got, gotLoss := run(item, ws)
+				want, wantLoss := run(item, newLaneWorkspace(laneWidth()))
+				if got != want || gotLoss != wantLoss {
+					t.Errorf("short=%v: %s after %s differs from a fresh workspace", enableShort, name, dirtyName)
+				}
+			}
+		}
+	}
+}
