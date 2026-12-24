@@ -3,10 +3,9 @@
 // configuration. It ports the simulator from fsrs-rs (src/simulation.rs) to Go
 // and supports FSRS-6 only.
 //
-// Simulate runs a deck of new cards day by day. This version introduces the
-// whole deck on the first day and studies every card on the day it is due: the
-// daily limits (LearnLimit, ReviewLimit, NewCardsIgnoreReviewLimit and
-// MaxCostPerDay) and SuspendAfterLapses are validated but have no effect yet.
+// Simulate runs a deck of new cards day by day. Each day it studies the reviews
+// that are due and then introduces new cards, within the daily limits of
+// Config. Cards that do not fit in a day wait for the next one.
 package simulator
 
 import (
@@ -26,8 +25,11 @@ const (
 )
 
 // Simulate studies a deck of Config.DeckSize new cards for Config.LearnSpan
-// days and returns the daily series and the final cards. See the package
-// documentation for the Config fields that have no effect yet.
+// days and returns the daily series and the final cards.
+//
+// A review postponed by a daily limit is evaluated with the longer elapsed
+// time. A card suspended by Config.SuspendAfterLapses is not reviewed again,
+// but still counts toward the memorized cards.
 //
 // All cards share params, whose weights are clipped and then validated as in
 // fsrs.NewFSRSWithError. Intervals target Parameters.RequestRetention and are
@@ -48,9 +50,7 @@ func Simulate(config Config, params fsrs.Parameters, seed uint64) (Result, error
 	}
 
 	s := newSimulation(&config, &scheduler.Parameters, rand.New(rand.NewPCG(seed, 0)).Float64)
-	for day := range config.LearnSpan {
-		s.runDay(day)
-	}
+	s.run()
 	return s.result, nil
 }
 
@@ -66,9 +66,12 @@ type simulation struct {
 	// maxInterval is the interval cap, in whole days.
 	maxInterval float64
 
-	// dueByDay holds the indexes into result.Cards of the cards due on each
-	// day. Cards due after the last day are left out.
-	dueByDay   [][]int
+	// dueByDay holds the indexes into result.Cards of the reviews due on each
+	// day. Suspended cards and cards due after the last day are left out.
+	dueByDay [][]int
+	// nextNew is the index of the first card not introduced yet. New cards
+	// are at the end of the deck and are introduced in order.
+	nextNew    int
 	introduced uint64
 	result     Result
 }
@@ -95,22 +98,41 @@ func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64)
 			Cards:                 make([]Card, config.DeckSize),
 		},
 	}
-	for i := range s.result.Cards {
-		s.enqueue(i)
-	}
 	return s
 }
 
-// enqueue adds a card to the day it is due, if the run reaches that day.
+// run simulates every day and then dates the cards that are still new.
+func (s *simulation) run() {
+	for day := range s.config.LearnSpan {
+		s.runDay(day)
+	}
+	// As in fsrs-rs, new cards are planned at LearnLimit per day, and the ones
+	// already late wait for the day after the run.
+	for i := s.nextNew; i < len(s.result.Cards); i++ {
+		due := s.config.LearnSpan
+		if s.config.LearnLimit > 0 {
+			due = max(due, i/s.config.LearnLimit)
+		}
+		s.result.Cards[i].Due = float64(due)
+	}
+}
+
+// enqueue adds a reviewed card to the day it is due, if the run reaches that
+// day and the card is not suspended.
 func (s *simulation) enqueue(index int) {
-	if due := s.result.Cards[index].Due; due < float64(len(s.dueByDay)) {
-		day := int(due)
+	card := &s.result.Cards[index]
+	if limit := s.config.SuspendAfterLapses; limit > 0 && card.Lapses >= uint64(limit) {
+		return
+	}
+	if card.Due < float64(len(s.dueByDay)) {
+		day := int(card.Due)
 		s.dueByDay[day] = append(s.dueByDay[day], index)
 	}
 }
 
-// runDay studies the cards due on a day and records its totals. An interval is
-// at least one day, so no card is added to the day being processed.
+// runDay studies the cards of a day within the daily limits, reviews before new
+// cards, and records its totals. An interval is at least one day, so no card is
+// added to the day being processed.
 func (s *simulation) runDay(day int) {
 	cards := s.result.Cards
 	due := s.dueByDay[day]
@@ -119,14 +141,20 @@ func (s *simulation) runDay(day int) {
 	})
 	for _, index := range due {
 		card := &cards[index]
-		if card.State == fsrs.New {
-			s.learn(card, day)
-		} else {
+		if s.canReview(day) {
 			s.review(card, day)
+		} else {
+			card.Due = float64(day + 1)
 		}
 		s.enqueue(index)
 	}
 	s.dueByDay[day] = nil
+
+	for s.nextNew < len(cards) && s.canLearn(day) {
+		s.learn(&cards[s.nextNew], day)
+		s.enqueue(s.nextNew)
+		s.nextNew++
+	}
 
 	s.result.IntroducedCountPerDay[day] = s.introduced
 	// Summing in deck order keeps the series identical for any LearnSpan.
@@ -139,16 +167,31 @@ func (s *simulation) runDay(day int) {
 	s.result.MemorizedCountPerDay[day] = memorized
 }
 
-// compareStudyOrder orders cards due on the same day: reviews before new
-// cards, then the easiest first in steps of 0.01 of difficulty, which is the
-// default review priority in fsrs-rs. The caller breaks ties by deck position.
-func compareStudyOrder(a, b *Card) int {
-	if aNew, bNew := a.State == fsrs.New, b.State == fsrs.New; aNew != bNew {
-		if aNew {
-			return 1
-		}
-		return -1
+// withinCost reports whether another card can start on a day. The limit is
+// checked before each card, so the one that crosses it is studied in full.
+func (s *simulation) withinCost(day int) bool {
+	return s.result.CostPerDay[day] <= s.config.MaxCostPerDay
+}
+
+// canReview reports whether the daily limits allow another review.
+func (s *simulation) canReview(day int) bool {
+	return s.result.ReviewCountPerDay[day] < uint64(s.config.ReviewLimit) && s.withinCost(day)
+}
+
+// canLearn reports whether the daily limits allow another new card.
+func (s *simulation) canLearn(day int) bool {
+	learned := s.result.LearnCountPerDay[day]
+	if !s.config.NewCardsIgnoreReviewLimit &&
+		learned+s.result.ReviewCountPerDay[day] >= uint64(s.config.ReviewLimit) {
+		return false
 	}
+	return learned < uint64(s.config.LearnLimit) && s.withinCost(day)
+}
+
+// compareStudyOrder orders reviews due on the same day: the easiest first in
+// steps of 0.01 of difficulty, which is the default review priority in fsrs-rs.
+// The caller breaks ties by deck position.
+func compareStudyOrder(a, b *Card) int {
 	return cmp.Compare(int(a.Difficulty*100), int(b.Difficulty*100))
 }
 

@@ -18,9 +18,6 @@ import (
 // limit, since a saved math.MaxInt loses precision in JavaScript and does not
 // load on 32-bit platforms.
 //
-// Simulate does not apply the daily limits (LearnLimit, ReviewLimit,
-// NewCardsIgnoreReviewLimit, MaxCostPerDay) or SuspendAfterLapses yet.
-//
 // Config holds plain data only, so it stays comparable and can be
 // marshaled to JSON. Callbacks, such as a custom review priority or rating
 // cost, will be passed to the simulation functions instead of added here.
@@ -60,8 +57,11 @@ type Config struct {
 	// and math.MaxInt32 means unlimited.
 	ReviewLimit int `json:"ReviewLimit"`
 	// NewCardsIgnoreReviewLimit exempts new cards from ReviewLimit when true.
+	// Otherwise new cards only get what the day's reviews leave of it.
 	NewCardsIgnoreReviewLimit bool `json:"NewCardsIgnoreReviewLimit"`
 	// SuspendAfterLapses suspends a card after this many lapses; 0 disables.
+	// A suspended card is not reviewed again but still counts as memorized in
+	// proportion to its recall probability.
 	SuspendAfterLapses int `json:"SuspendAfterLapses"`
 	// LearningStepTransitions[row][rating-1] is the probability of the next
 	// rating given the previous rating. The row is the previous rating
