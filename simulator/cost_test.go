@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/open-spaced-repetition/go-fsrs/v4"
@@ -13,7 +14,9 @@ import (
 func TestSampleSize(t *testing.T) {
 	// The values between 31 and 364 days come from the formula in fsrs-rs.
 	for _, tc := range []struct{ days, want int }{
-		{0, 180}, {1, 180}, {30, 180}, {31, 181}, {90, 68}, {180, 34}, {364, 16}, {365, 16}, {3650, 16},
+		{0, 180}, {1, 180}, {30, 180}, {31, 181}, {90, 68}, {180, 34}, {364, 16}, {365, 16},
+		// The formula alone would give fewer than 16 from here on.
+		{366, 16}, {376, 16}, {730, 16}, {3650, 16},
 	} {
 		if got := sampleSize(tc.days); got != tc.want {
 			t.Errorf("sampleSize(%d) = %d, want %d", tc.days, got, tc.want)
@@ -83,6 +86,33 @@ func TestAverageCostPerMemorizedCancelled(t *testing.T) {
 	cancel()
 	if _, err := averageCostPerMemorized(ctx, DefaultConfig(), fsrs.DefaultParam(), 0.9, nil, 4); !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want %v", err, context.Canceled)
+	}
+}
+
+// countingContext counts the calls to Err, which a run makes once per day.
+type countingContext struct {
+	context.Context
+	calls atomic.Int64
+}
+
+func (c *countingContext) Err() error {
+	c.calls.Add(1)
+	return c.Context.Err()
+}
+
+// A failure applies to every seed, so each worker must stop at its first one
+// instead of simulating the remaining seeds.
+func TestAverageCostPerMemorizedStopsOnFailure(t *testing.T) {
+	const workers = 3
+	cfg := DefaultConfig()
+	cfg.LearnSpan = 30
+	cfg.LearnLimit = 0
+	ctx := &countingContext{Context: context.Background()}
+	if _, err := averageCostPerMemorized(ctx, cfg, fsrs.DefaultParam(), 0.9, nil, workers); err == nil {
+		t.Fatal("error = nil, want one for a deck that is never studied")
+	}
+	if got, limit := ctx.calls.Load(), int64(workers*cfg.LearnSpan); got > limit {
+		t.Errorf("simulated %d days after a failure, want at most %d", got, limit)
 	}
 }
 
