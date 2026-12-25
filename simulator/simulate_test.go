@@ -11,7 +11,8 @@ import (
 )
 
 // fixedRatingConfig rates every new card and every recalled review Good and
-// completes the steps with a single Good, so only recall is left to chance.
+// completes the steps with a single Good, so only recall is left to chance. It
+// has no daily limits.
 func fixedRatingConfig(deckSize, learnSpan int) Config {
 	good := [4]float64{0, 0, 1, 0}
 	cfg := DefaultConfig()
@@ -24,6 +25,7 @@ func fixedRatingConfig(deckSize, learnSpan int) Config {
 	cfg.LearningStepCount = 1
 	cfg.RelearningStepCount = 1
 	cfg.StateRatingCosts = [3][4]float64{{0, 0, 1, 0}, {100, 0, 10, 0}, {0, 0, 1000, 0}}
+	cfg.MaxCostPerDay = math.MaxFloat64
 	return cfg
 }
 
@@ -39,9 +41,7 @@ func mustSimulate(t *testing.T, cfg Config, params fsrs.Parameters, seed uint64)
 // runScripted runs a simulation whose draws all return the same value.
 func runScripted(cfg Config, params fsrs.Parameters, value float64) Result {
 	s := newSimulation(&cfg, &params, func() float64 { return value })
-	for day := range cfg.LearnSpan {
-		s.runDay(day)
-	}
+	s.run()
 	return s.result
 }
 
@@ -268,7 +268,6 @@ func TestSimulateIntervalBounds(t *testing.T) {
 }
 
 func TestStudyOrder(t *testing.T) {
-	newCard := Card{}
 	easy := Card{State: fsrs.Review, Difficulty: 2}
 	alsoEasy := Card{State: fsrs.Review, Difficulty: 2.001}
 	hard := Card{State: fsrs.Review, Difficulty: 9}
@@ -278,11 +277,8 @@ func TestStudyOrder(t *testing.T) {
 		a, b Card
 		want int
 	}{
-		{"review before new card", hard, newCard, -1},
-		{"new card after review", newCard, hard, 1},
 		{"easier review first", easy, hard, -1},
 		{"difficulty is compared in steps of 0.01", alsoEasy, easy, 0},
-		{"new cards tie", newCard, newCard, 0},
 	} {
 		if got := compareStudyOrder(&tc.a, &tc.b); got != tc.want {
 			t.Errorf("%s: compareStudyOrder() = %d, want %d", tc.name, got, tc.want)
@@ -434,19 +430,162 @@ func TestRunDayStudyOrder(t *testing.T) {
 		record()
 		return 0
 	})
-	// Card 0 stays new. Cards 2 and 3 share a 0.01 step of difficulty.
-	for i, difficulty := range map[int]float64{1: 2.02, 2: 2.009, 3: 2} {
+	// Card 3 stays new. Cards 1 and 2 share a 0.01 step of difficulty.
+	for i, difficulty := range []float64{2.02, 2.009, 2} {
 		s.result.Cards[i] = Card{State: fsrs.Review, Stability: 5, Difficulty: difficulty, LastDate: -5, Interval: 5}
 	}
-	s.dueByDay[0] = []int{0, 3, 1, 2}
+	s.dueByDay[0] = []int{2, 0, 1}
+	s.nextNew = 3
 
 	s.runDay(0)
 	record()
-	if want := []int{2, 3, 1, 0}; !slices.Equal(order, want) {
+	if want := []int{1, 2, 0, 3}; !slices.Equal(order, want) {
 		t.Errorf("study order = %v, want %v", order, want)
 	}
 	// Every card was just studied, so each one counts as fully memorized.
 	if got := s.result.MemorizedCountPerDay[0]; got != 4 {
 		t.Errorf("memorized = %v, want 4", got)
+	}
+}
+
+// Every interval is one day and every review is recalled, so each introduced
+// card is due every day. Learning costs 1 and a review costs 10.
+func TestSimulateDailyLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		deck     int
+		mutate   func(c *Config)
+		learned  []uint64
+		reviewed []uint64
+		cost     []float64
+	}{
+		{"no limits", 3, func(c *Config) {},
+			[]uint64{3, 0, 0, 0}, []uint64{0, 3, 3, 3}, []float64{3, 30, 30, 30}},
+		{"learn limit", 5, func(c *Config) { c.LearnLimit = 2 },
+			[]uint64{2, 2, 1, 0}, []uint64{0, 2, 4, 5}, []float64{2, 22, 41, 50}},
+		{"learn limit of 0", 5, func(c *Config) { c.LearnLimit = 0 },
+			[]uint64{0, 0, 0, 0}, []uint64{0, 0, 0, 0}, []float64{0, 0, 0, 0}},
+		{"review limit", 5, func(c *Config) { c.ReviewLimit = 3 },
+			[]uint64{5, 0, 0, 0}, []uint64{0, 3, 3, 3}, []float64{5, 30, 30, 30}},
+		{"review limit of 0", 5, func(c *Config) { c.ReviewLimit = 0 },
+			[]uint64{5, 0, 0, 0}, []uint64{0, 0, 0, 0}, []float64{5, 0, 0, 0}},
+		{"new cards ignore the review limit", 10, func(c *Config) { c.LearnLimit, c.ReviewLimit = 2, 3 },
+			[]uint64{2, 2, 2, 2}, []uint64{0, 2, 3, 3}, []float64{2, 22, 32, 32}},
+		{"new cards count toward the review limit", 10, func(c *Config) {
+			c.LearnLimit, c.ReviewLimit, c.NewCardsIgnoreReviewLimit = 2, 3, false
+		}, []uint64{2, 1, 0, 0}, []uint64{0, 2, 3, 3}, []float64{2, 21, 30, 30}},
+		{"review limit of 0 also stops new cards", 5, func(c *Config) {
+			c.ReviewLimit, c.NewCardsIgnoreReviewLimit = 0, false
+		}, []uint64{0, 0, 0, 0}, []uint64{0, 0, 0, 0}, []float64{0, 0, 0, 0}},
+		// A day at exactly the limit still starts one more card.
+		{"cost limit", 20, func(c *Config) { c.MaxCostPerDay = 10 },
+			[]uint64{11, 0, 0, 0}, []uint64{0, 2, 2, 2}, []float64{11, 20, 20, 20}},
+		{"cost limit of 0 studies one card", 3, func(c *Config) { c.MaxCostPerDay = 0 },
+			[]uint64{1, 0, 0, 0}, []uint64{0, 1, 1, 1}, []float64{1, 10, 10, 10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixedRatingConfig(tc.deck, len(tc.learned))
+			cfg.MaximumInterval = 1
+			tc.mutate(&cfg)
+			got := runScripted(cfg, fsrs.DefaultParam(), 0)
+			if !slices.Equal(got.LearnCountPerDay, tc.learned) {
+				t.Errorf("learned = %v, want %v", got.LearnCountPerDay, tc.learned)
+			}
+			if !slices.Equal(got.ReviewCountPerDay, tc.reviewed) {
+				t.Errorf("reviewed = %v, want %v", got.ReviewCountPerDay, tc.reviewed)
+			}
+			if !slices.Equal(got.CostPerDay, tc.cost) {
+				t.Errorf("cost = %v, want %v", got.CostPerDay, tc.cost)
+			}
+			introduced := uint64(0)
+			for day, learned := range tc.learned {
+				introduced += learned
+				if got.IntroducedCountPerDay[day] != introduced {
+					t.Errorf("day %d: introduced = %d, want %d", day, got.IntroducedCountPerDay[day], introduced)
+				}
+			}
+		})
+	}
+}
+
+// Two cards are due on day 2, but only one review fits in a day.
+func TestSimulatePostponedReview(t *testing.T) {
+	params := fsrs.DefaultParam()
+	cfg := fixedRatingConfig(2, 3)
+	cfg.ReviewLimit = 1
+	first := params.NextState(nil, params.RequestRetention, 0, fsrs.Good).Memory
+
+	waiting := runScripted(cfg, params, 0).Cards[1]
+	want := Card{State: fsrs.Review, Stability: first.Stability, Difficulty: first.Difficulty, LastDate: 0, Interval: 2, Due: 3, Reps: 1}
+	if waiting != want {
+		t.Errorf("postponed card = %+v, want %+v", waiting, want)
+	}
+
+	cfg.LearnSpan = 4
+	reviewed := runScripted(cfg, params, 0).Cards[1]
+	memory := params.NextState(&first, params.RequestRetention, 3, fsrs.Good).Memory
+	if got := (fsrs.MemoryState{Stability: reviewed.Stability, Difficulty: reviewed.Difficulty}); got != memory || reviewed.LastDate != 3 {
+		t.Errorf("reviewed on day %v with memory %+v, want day 3 with %+v", reviewed.LastDate, got, memory)
+	}
+}
+
+// Every review is forgotten and every interval is one day.
+func TestSimulateSuspendAfterLapses(t *testing.T) {
+	params := fsrs.DefaultParam()
+	for _, tc := range []struct {
+		name     string
+		limit    int
+		reviewed []uint64
+		lapses   uint64
+	}{
+		{"suspended on the second lapse", 2, []uint64{0, 2, 2, 0, 0, 0}, 2},
+		{"0 disables suspension", 0, []uint64{0, 2, 2, 2, 2, 2}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixedRatingConfig(2, len(tc.reviewed))
+			cfg.MaximumInterval = 1
+			cfg.SuspendAfterLapses = tc.limit
+			got := runScripted(cfg, params, math.Nextafter(1, 0))
+			if !slices.Equal(got.ReviewCountPerDay, tc.reviewed) {
+				t.Errorf("reviewed = %v, want %v", got.ReviewCountPerDay, tc.reviewed)
+			}
+			want := 0.0
+			for i, card := range got.Cards {
+				if card.Lapses != tc.lapses {
+					t.Errorf("card %d: lapses = %d, want %d", i, card.Lapses, tc.lapses)
+				}
+				want += params.ForgettingCurve(float64(cfg.LearnSpan-1)-card.LastDate, card.Stability)
+			}
+			if memorized := got.MemorizedCountPerDay[cfg.LearnSpan-1]; memorized != want {
+				t.Errorf("final memorized = %v, want %v", memorized, want)
+			}
+		})
+	}
+}
+
+func TestSimulateDueOfRemainingNewCards(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(c *Config)
+		want   []float64
+	}{
+		{"planned after the run", func(c *Config) { c.LearnLimit = 2 }, []float64{2, 2, 3}},
+		// Two cards fit in each day: the second one crosses the cost limit.
+		{"late cards wait for the next day", func(c *Config) { c.MaxCostPerDay = 1 }, []float64{2, 2, 2}},
+		{"never introduced", func(c *Config) { c.LearnLimit = 0 }, []float64{2, 2, 2, 2, 2, 2, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixedRatingConfig(7, 2)
+			tc.mutate(&cfg)
+			var got []float64
+			for _, card := range runScripted(cfg, fsrs.DefaultParam(), 0).Cards {
+				if card.State == fsrs.New {
+					got = append(got, card.Due)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("due days = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
