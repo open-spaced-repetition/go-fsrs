@@ -200,3 +200,36 @@ func TestDecayAndFactorIgnoresUnrelatedValidationFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestForgettingCurveClampsStability(t *testing.T) {
+	p := DefaultParam()
+	for _, tc := range []struct{ stability, clamped float64 }{
+		{0, SMin}, {-1, SMin}, {SMin / 2, SMin}, {1e9, SMax},
+	} {
+		got, want := p.ForgettingCurve(30, tc.stability), p.ForgettingCurve(30, tc.clamped)
+		if got != want {
+			t.Errorf("ForgettingCurve(30, %v) = %v, want %v as for %v", tc.stability, got, want, tc.clamped)
+		}
+	}
+}
+
+// NextState derives the decay from W[20], like ForgettingCurve, and ignores the
+// Decay and Factor fields when they are out of date.
+func TestNextStateIgnoresStaleDecayFields(t *testing.T) {
+	fresh := DefaultParam()
+	fresh.W[20] = 0.2
+	fresh.Decay, fresh.Factor = fresh.decayAndFactor()
+	stale := fresh
+	stale.Decay = -0.5
+	stale.Factor = math.Pow(0.9, 1.0/stale.Decay) - 1.0
+
+	memory := &MemoryState{Stability: 10, Difficulty: 5}
+	if got, want := stale.NextStates(memory, 0.8, 30), fresh.NextStates(memory, 0.8, 30); got != want {
+		t.Errorf("NextStates() = %+v, want %+v", got, want)
+	}
+	for _, rating := range []Rating{Again, Hard, Good, Easy} {
+		if got, want := stale.NextState(memory, 0.8, 30, rating), fresh.NextState(memory, 0.8, 30, rating); got != want {
+			t.Errorf("NextState(%v) = %+v, want %+v", rating, got, want)
+		}
+	}
+}
