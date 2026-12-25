@@ -1,6 +1,11 @@
 package simulator
 
-import "github.com/open-spaced-repetition/go-fsrs/v4"
+import (
+	"fmt"
+	"math"
+
+	"github.com/open-spaced-repetition/go-fsrs/v4"
+)
 
 // Card is the simulated card state tracked by a simulation run. Day offsets
 // (LastDate, Due, Interval) are fractional days counted from the start of the
@@ -8,6 +13,10 @@ import "github.com/open-spaced-repetition/go-fsrs/v4"
 //
 // A card with State fsrs.New is a never-reviewed card. Simulation uses a
 // single core parameter set for all cards.
+//
+// To simulate an existing card in another state, set at least State, Stability,
+// Difficulty, LastDate and Due. LastDate must be negative, and Due may be too
+// when the card is overdue.
 type Card struct {
 	// ID correlates this card with the caller's deck in simulation
 	// results, and can hold a UUID or a formatted integer. The simulation
@@ -40,4 +49,43 @@ type Card struct {
 // scheduling. Due is later than this when the daily limits postponed the card.
 func (c Card) ScheduledDue() float64 {
 	return c.LastDate + c.Interval
+}
+
+// validate checks an existing card supplied by the caller. The simulation
+// ignores the memory state and dates of a new card, but every number must be
+// finite so that results can be marshaled to JSON.
+func (c *Card) validate(index int) error {
+	invalid := func(field, want string, got any) error {
+		return &fsrs.Error{Code: fsrs.ErrCodeInvalidInput, Message: fmt.Sprintf("simulator: invalid existing card %d: %s must be %s, got %v", index, field, want, got)}
+	}
+	if c.State < fsrs.New || c.State > fsrs.Relearning {
+		return invalid("State", "a valid state", int(c.State))
+	}
+	for _, f := range []struct {
+		name  string
+		value float64
+	}{
+		{"Stability", c.Stability},
+		{"Difficulty", c.Difficulty},
+		{"LastDate", c.LastDate},
+		{"Due", c.Due},
+		{"Interval", c.Interval},
+	} {
+		if math.IsNaN(f.value) || math.IsInf(f.value, 0) {
+			return invalid(f.name, "finite", f.value)
+		}
+	}
+	if c.State == fsrs.New {
+		return nil
+	}
+	if c.Stability < fsrs.SMin || c.Stability > fsrs.SMax {
+		return invalid("Stability", fmt.Sprintf("in [%v, %v]", fsrs.SMin, fsrs.SMax), c.Stability)
+	}
+	if c.Difficulty < fsrs.DMin || c.Difficulty > fsrs.DMax {
+		return invalid("Difficulty", fmt.Sprintf("in [%v, %v]", fsrs.DMin, fsrs.DMax), c.Difficulty)
+	}
+	if c.LastDate >= 0 {
+		return invalid("LastDate", "negative, before the run starts", c.LastDate)
+	}
+	return nil
 }
