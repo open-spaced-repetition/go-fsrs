@@ -740,18 +740,18 @@ func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 			}
 		}
 	}
-	reject("too many cards", "DeckSize", []Card{valid, valid, valid})
+	reject("too many cards", "3 existing cards do not fit in Config.DeckSize 2", []Card{valid, valid, valid})
 	for _, tc := range []struct {
 		name, field string
 		mutate      func(c *Card)
 	}{
 		{"unknown state", "State", func(c *Card) { c.State = 4 }},
 		{"negative state", "State", func(c *Card) { c.State = -1 }},
-		{"zero stability", "Stability", func(c *Card) { c.Stability = 0 }},
-		{"stability above the maximum", "Stability", func(c *Card) { c.Stability = fsrs.SMax + 1 }},
+		{"stability just below the minimum", "Stability", func(c *Card) { c.Stability = math.Nextafter(fsrs.SMin, 0) }},
+		{"stability just above the maximum", "Stability", func(c *Card) { c.Stability = math.Nextafter(fsrs.SMax, math.Inf(1)) }},
 		{"NaN stability", "Stability", func(c *Card) { c.Stability = math.NaN() }},
-		{"zero difficulty", "Difficulty", func(c *Card) { c.Difficulty = 0 }},
-		{"difficulty above the maximum", "Difficulty", func(c *Card) { c.Difficulty = 10.1 }},
+		{"difficulty just below the minimum", "Difficulty", func(c *Card) { c.Difficulty = math.Nextafter(fsrs.DMin, 0) }},
+		{"difficulty just above the maximum", "Difficulty", func(c *Card) { c.Difficulty = math.Nextafter(fsrs.DMax, math.Inf(1)) }},
 		{"NaN difficulty", "Difficulty", func(c *Card) { c.Difficulty = math.NaN() }},
 		{"reviewed on the first day", "LastDate", func(c *Card) { c.LastDate = 0 }},
 		{"reviewed after the first day", "LastDate", func(c *Card) { c.LastDate = 1 }},
@@ -762,6 +762,7 @@ func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 	} {
 		card := valid
 		tc.mutate(&card)
+		reject(tc.name, "card 0: "+tc.field+" ", []Card{card, valid})
 		reject(tc.name, "card 1: "+tc.field+" ", []Card{valid, card})
 	}
 }
