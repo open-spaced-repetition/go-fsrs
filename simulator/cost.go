@@ -1,0 +1,93 @@
+package simulator
+
+import (
+	"context"
+	"math"
+	"sync"
+	"sync/atomic"
+
+	"github.com/open-spaced-repetition/go-fsrs/v4"
+)
+
+// minSampleSize is the number of simulations averaged for horizons of a year or
+// more.
+const minSampleSize = 16
+
+// sampleSize returns how many simulations to average for a horizon, as in
+// fsrs-rs. Shorter runs are noisier and cheaper, so they get more seeds.
+func sampleSize(learnSpan int) int {
+	switch {
+	case learnSpan <= 30:
+		return 180
+	case learnSpan < 365:
+		days := float64(learnSpan)
+		return int(math.Round(minSampleSize / (8.20e-7*days*days + 2.41e-3*days + 1.30e-2)))
+	default:
+		return minSampleSize
+	}
+}
+
+// averageCostPerMemorized simulates the deck at the given desired retention,
+// which replaces params.RequestRetention, and returns the study cost in seconds
+// per card memorized on the last day, averaged over sampleSize seeds.
+//
+// Every call uses the same seeds, so two retentions differ by their effect and
+// not by the draws. The average does not depend on workers, the maximum number
+// of goroutines, which must be positive.
+//
+// A run that ends with no memorized cards is an error. It means that the config
+// never lets a card be studied, so no retention is better than another. When
+// ctx is cancelled, the runs stop and its error is returned.
+func averageCostPerMemorized(ctx context.Context, config Config, params fsrs.Parameters, retention float64, existing []Card, workers int) (float64, error) {
+	params.RequestRetention = retention
+	costs := make([]float64, sampleSize(config.LearnSpan))
+
+	runs, stop := context.WithCancel(ctx)
+	defer stop()
+	var (
+		wg       sync.WaitGroup
+		next     atomic.Int64
+		failOnce sync.Once
+		failure  error
+	)
+	for range min(workers, len(costs)) {
+		wg.Go(func() {
+			for {
+				seed := int(next.Add(1)) - 1
+				if seed >= len(costs) {
+					return
+				}
+				cost, err := costPerMemorized(runs, config, params, uint64(seed), existing)
+				if err != nil {
+					failOnce.Do(func() { failure = err })
+					stop()
+					return
+				}
+				costs[seed] = cost
+			}
+		})
+	}
+	wg.Wait()
+	if failure != nil {
+		return 0, failure
+	}
+
+	// Summing in seed order gives the same rounding for any number of workers.
+	total := 0.0
+	for _, cost := range costs {
+		total += cost
+	}
+	return total / float64(len(costs)), nil
+}
+
+// costPerMemorized returns the cost per memorized card of a single run.
+func costPerMemorized(ctx context.Context, config Config, params fsrs.Parameters, seed uint64, existing []Card) (float64, error) {
+	summary, err := summarize(ctx, config, params, seed, existing)
+	if err != nil {
+		return 0, err
+	}
+	if summary.Memorized <= 0 {
+		return 0, &fsrs.Error{Code: fsrs.ErrCodeInvalidInput, Message: "simulator: no cards are memorized at the end of the simulation, so it has no cost per memorized card"}
+	}
+	return summary.Cost / summary.Memorized, nil
+}
