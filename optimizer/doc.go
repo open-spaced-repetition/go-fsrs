@@ -25,6 +25,11 @@
 //
 // Each FSRSItem is a card prefix: the last review is the observation being
 // scored, and the preceding reviews are its history.
+// Pass the items of one card consecutively, shortest history first, as
+// GroupRevlogByCard returns them: training then replays each card once per
+// epoch, and evaluation replays it once per block of items it falls in.
+// Other orders are valid but slower, and train slightly different
+// parameters.
 //
 // A dataset needs at least 8 prepared items to leave the default-parameter
 // fallback and at least 64 training items for a full fit. The snippet below

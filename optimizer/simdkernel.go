@@ -127,7 +127,7 @@ func log32s(x simd.Float32s) simd.Float32s {
 
 // laneReview is one lockstep time step across all lanes of a group.
 // weight carries the signed BCE weight (-w recalled, +w forgotten,
-// 0 unscored/padded); the scored target row has rating zeroed.
+// 0 unscored/padded); the last row of each chain has rating zeroed.
 type laneReview struct {
 	t      simd.Float32s
 	rating simd.Float32s
@@ -170,7 +170,6 @@ type laneWorkspace struct {
 	chunkGW   [NumParams]simd.Float32s
 	order     []int
 	counts    []int
-	laneRevs  [][]FSRSReview
 	params    laneParams
 	paramsSrc *runtimeParams
 	tArr      []float32
@@ -237,42 +236,35 @@ func maskAny(m simd.Mask32s, ws *laneWorkspace) bool {
 	return false
 }
 
-// buildLaneRows lays out idxs (one group of items, in lane order) as
+// buildLaneRows lays out idxs (one group of chains, in lane order) as
 // lockstep rows padded to the group's max history length.
-func buildLaneRows(items []WeightedFSRSItem, idxs []int, ws *laneWorkspace) []laneReview {
+func buildLaneRows(chains []reviewChain, idxs []int, ws *laneWorkspace) []laneReview {
 	height := 0
 	for _, idx := range idxs {
-		if len(items[idx].Item.Reviews) > height {
-			height = len(items[idx].Item.Reviews)
-		}
-	}
-	ws.laneRevs = ws.laneRevs[:0]
-	for _, idx := range idxs {
-		ws.laneRevs = append(ws.laneRevs, items[idx].Item.Reviews)
+		height = max(height, len(chains[idx].reviews))
 	}
 	rows := ws.rows[:0]
 	for j := range ws.tArr {
 		ws.tArr[j], ws.rArr[j], ws.wArr[j] = 0, 0, 0
 	}
 	for k := 0; k < height; k++ {
-		for j := range idxs {
-			revs := ws.laneRevs[j]
-			if k >= len(revs) {
-				if k == len(revs) {
-					ws.tArr[j], ws.rArr[j], ws.wArr[j] = 0, 0, 0
-				}
+		for j, idx := range idxs {
+			chain := &chains[idx]
+			if k >= len(chain.reviews) {
+				ws.tArr[j], ws.rArr[j], ws.wArr[j] = 0, 0, 0
 				continue
 			}
-			rev := revs[k]
+			rev := chain.reviews[k]
 			ws.tArr[j] = float32(rev.DeltaT)
 			ws.rArr[j] = float32(rev.Rating)
-			if k == len(revs)-1 {
+			if k == len(chain.reviews)-1 {
+				// The last review is only scored; it updates no state.
 				ws.rArr[j] = 0
-				if rev.Rating > 1 {
-					ws.wArr[j] = -float32(items[idxs[j]].Weight)
-				} else {
-					ws.wArr[j] = float32(items[idxs[j]].Weight)
-				}
+			}
+			if rev.Rating > 1 {
+				ws.wArr[j] = -float32(chain.weights[k])
+			} else {
+				ws.wArr[j] = float32(chain.weights[k])
 			}
 		}
 		tV := simd.LoadFloat32s(ws.tArr)
@@ -568,9 +560,9 @@ func reduceLaneVec(vec *[NumParams]simd.Float32s, ws *laneWorkspace) [NumParams]
 	return out
 }
 
-// processChunkItems is the SIMD implementation of chunk processing:
+// processChunk is the SIMD implementation of chunk processing:
 // stable length sort, lane groups, scalar recompute on cancellation.
-func processChunkItems(p *runtimeParams, items []WeightedFSRSItem, chunk *batchGradientChunk) {
+func processChunk(p *runtimeParams, chains []reviewChain, chunk *batchGradientChunk) {
 	ws, _ := chunk.laneWS.(*laneWorkspace)
 	if ws == nil {
 		ws = newLaneWorkspace(laneWidth())
@@ -578,10 +570,8 @@ func processChunkItems(p *runtimeParams, items []WeightedFSRSItem, chunk *batchG
 	}
 	// Stable counting sort by history length ascending.
 	maxLen := 0
-	for _, it := range items {
-		if len(it.Item.Reviews) > maxLen {
-			maxLen = len(it.Item.Reviews)
-		}
+	for i := range chains {
+		maxLen = max(maxLen, len(chains[i].reviews))
 	}
 	if cap(ws.counts) < maxLen+1 {
 		ws.counts = make([]int, maxLen+1)
@@ -591,8 +581,8 @@ func processChunkItems(p *runtimeParams, items []WeightedFSRSItem, chunk *batchG
 			ws.counts[i] = 0
 		}
 	}
-	for _, it := range items {
-		ws.counts[len(it.Item.Reviews)]++
+	for i := range chains {
+		ws.counts[len(chains[i].reviews)]++
 	}
 	total := 0
 	for i := range ws.counts {
@@ -600,13 +590,13 @@ func processChunkItems(p *runtimeParams, items []WeightedFSRSItem, chunk *batchG
 		ws.counts[i] = total
 		total += c
 	}
-	if cap(ws.order) < len(items) {
-		ws.order = make([]int, len(items))
+	if cap(ws.order) < len(chains) {
+		ws.order = make([]int, len(chains))
 	} else {
-		ws.order = ws.order[:len(items)]
+		ws.order = ws.order[:len(chains)]
 	}
-	for i, it := range items {
-		l := len(it.Item.Reviews)
+	for i := range chains {
+		l := len(chains[i].reviews)
 		ws.order[ws.counts[l]] = i
 		ws.counts[l]++
 	}
@@ -620,13 +610,11 @@ func processChunkItems(p *runtimeParams, items []WeightedFSRSItem, chunk *batchG
 		if end > len(order) {
 			end = len(order)
 		}
-		rows := buildLaneRows(items, order[start:end], ws)
+		rows := buildLaneRows(chains, order[start:end], ws)
 		loss, ok := trajectoryGradient(p, rows, ws)
 		if !ok {
 			for _, idx := range order[start:end] {
-				it := items[idx]
-				itemLoss, _ := prefixLossAndGradInto(p, it.Item, it.Weight, chunk.grad, &chunk.caches)
-				chunk.loss += itemLoss
+				chunk.loss += chainLossAndGradInto(p, &chains[idx], chunk.grad, &chunk.caches)
 			}
 			continue
 		}

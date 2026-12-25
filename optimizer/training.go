@@ -110,7 +110,7 @@ func runChunked(numChunks, workerLimit int, process func(index int)) {
 	}
 }
 
-func (w *batchGradientWorkers) lossAndGrad(p *runtimeParams, batch []WeightedFSRSItem, grad []float64) float64 {
+func (w *batchGradientWorkers) lossAndGrad(p *runtimeParams, batch []reviewChain, grad []float64) float64 {
 	if len(grad) != NumParams {
 		panic(fmt.Sprintf("optimizer: lossAndGrad grad has %d values, want %d", len(grad), NumParams))
 	}
@@ -123,7 +123,7 @@ func (w *batchGradientWorkers) lossAndGrad(p *runtimeParams, batch []WeightedFSR
 
 	numChunks := (len(batch) + batchGradientChunkSize - 1) / batchGradientChunkSize
 	if numChunks > len(w.chunks) {
-		panic(fmt.Sprintf("optimizer: batch of %d items exceeds batchGradientWorkers capacity of %d items", len(batch), len(w.chunks)*batchGradientChunkSize))
+		panic(fmt.Sprintf("optimizer: batch of %d chains exceeds batchGradientWorkers capacity of %d chains", len(batch), len(w.chunks)*batchGradientChunkSize))
 	}
 	runChunked(numChunks, w.workerLimit, func(index int) {
 		w.processChunk(p, batch, index)
@@ -139,7 +139,7 @@ func (w *batchGradientWorkers) lossAndGrad(p *runtimeParams, batch []WeightedFSR
 	return totalLoss
 }
 
-func (w *batchGradientWorkers) processChunk(p *runtimeParams, batch []WeightedFSRSItem, index int) {
+func (w *batchGradientWorkers) processChunk(p *runtimeParams, batch []reviewChain, index int) {
 	start := index * batchGradientChunkSize
 	end := start + batchGradientChunkSize
 	if end > len(batch) {
@@ -151,7 +151,7 @@ func (w *batchGradientWorkers) processChunk(p *runtimeParams, batch []WeightedFS
 	for i := range chunk.grad {
 		chunk.grad[i] = 0
 	}
-	processChunkItems(p, batch[start:end], chunk)
+	processChunk(p, batch[start:end], chunk)
 }
 
 // TrainResult holds the result of training.
@@ -192,8 +192,9 @@ func train(items []WeightedFSRSItem, initial []float64, config TrainingConfig, p
 	model.EnableShortTerm = config.EnableShortTerm
 	initW := append([]float64(nil), params...)
 
-	batchCount := (totalSize + config.BatchSize - 1) / config.BatchSize
-	totalIterations := batchCount * config.NumEpochs
+	// Batches are built once; each epoch only visits them in a new order.
+	batches := buildChainBatches(buildChains(items), config.BatchSize, config.Seed)
+	totalIterations := len(batches) * config.NumEpochs
 
 	adam := NewAdam(config.LearningRate, NumParams)
 	scheduler := NewCosineAnnealingLR(totalIterations, config.LearningRate)
@@ -203,15 +204,10 @@ func train(items []WeightedFSRSItem, initial []float64, config TrainingConfig, p
 	var finalLoss float64
 	grad := make([]float64, NumParams)
 	l2Grad := make([]float64, NumParams)
-	maxBatchSize := config.BatchSize
-	if maxBatchSize > totalSize {
-		maxBatchSize = totalSize
-	}
-	batchWorkers := newBatchGradientWorkers(maxBatchSize, runtime.GOMAXPROCS(0))
+	batchWorkers := newChainBatchWorkers(batches, runtime.GOMAXPROCS(0))
 
 	for epoch := 1; epoch <= config.NumEpochs; epoch++ {
-		ShuffleItems(items, config.Seed+int64(epoch))
-		batches := BatchItems(items, config.BatchSize)
+		shuffle(batches, config.Seed+int64(epoch))
 		epochLoss := 0.0
 		itemsProcessed := 0
 
@@ -219,9 +215,9 @@ func train(items []WeightedFSRSItem, initial []float64, config TrainingConfig, p
 			lr := scheduler.Step()
 			p := newRuntimeParams(model.W, config.EnableShortTerm)
 
-			batchLoss := batchWorkers.lossAndGrad(&p, batch, grad)
+			batchLoss := batchWorkers.lossAndGrad(&p, batch.chains, grad)
 
-			l2 := l2PenaltyValueAndGradInto(model.W[:], initW, len(batch), totalSize, config.Gamma, l2Grad)
+			l2 := l2PenaltyValueAndGradInto(model.W[:], initW, batch.items, totalSize, config.Gamma, l2Grad)
 			batchLoss += l2
 			for i := range grad {
 				grad[i] += l2Grad[i]
@@ -239,7 +235,7 @@ func train(items []WeightedFSRSItem, initial []float64, config TrainingConfig, p
 			clipParametersInPlace(model.W[:], config.NumRelearningSteps, config.EnableShortTerm)
 
 			epochLoss += batchLoss
-			itemsProcessed += len(batch)
+			itemsProcessed += batch.items
 
 			if progress != nil {
 				progress(ProgressState{

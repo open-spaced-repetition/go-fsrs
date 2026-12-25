@@ -151,7 +151,9 @@ var paramsStdDev = [NumParams]float64{
 type TrainingConfig struct {
 	// NumEpochs is the number of passes over the training set. 0 uses 5.
 	NumEpochs int
-	// BatchSize is the number of items per Adam step. 0 uses 512.
+	// BatchSize is the maximum number of items per Adam step. Consecutive
+	// items whose histories each extend the previous one stay in the same
+	// step, even when they alone are more than this. 0 uses 512.
 	BatchSize int
 	// LearningRate is the Adam learning rate. 0 uses 0.04.
 	LearningRate float64
