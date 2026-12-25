@@ -40,7 +40,7 @@ func TestAverageCostPerMemorized(t *testing.T) {
 	}
 	want /= float64(seeds)
 
-	for _, workers := range []int{1, 2, 7, seeds + 10} {
+	for _, workers := range []int{-1, 0, 1, 2, 7, seeds + 10} {
 		got, err := averageCostPerMemorized(context.Background(), cfg, params, retention, existing, workers)
 		if err != nil {
 			t.Fatalf("%d workers: error = %v", workers, err)

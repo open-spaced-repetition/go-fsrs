@@ -33,7 +33,7 @@ func sampleSize(learnSpan int) int {
 //
 // Every call uses the same seeds, so two retentions differ by their effect and
 // not by the draws. The average does not depend on workers, the maximum number
-// of goroutines, which must be positive.
+// of goroutines; values below 1 mean 1.
 //
 // A run that ends with no memorized cards is an error. It means that the config
 // never lets a card be studied, so no retention is better than another. When
@@ -42,25 +42,24 @@ func averageCostPerMemorized(ctx context.Context, config Config, params fsrs.Par
 	params.RequestRetention = retention
 	costs := make([]float64, sampleSize(config.LearnSpan))
 
-	runs, stop := context.WithCancel(ctx)
-	defer stop()
 	var (
 		wg       sync.WaitGroup
 		next     atomic.Int64
 		failOnce sync.Once
 		failure  error
 	)
-	for range min(workers, len(costs)) {
+	for range max(min(workers, len(costs)), 1) {
 		wg.Go(func() {
 			for {
 				seed := int(next.Add(1)) - 1
 				if seed >= len(costs) {
 					return
 				}
-				cost, err := costPerMemorized(runs, config, params, uint64(seed), existing)
+				cost, err := costPerMemorized(ctx, config, params, uint64(seed), existing)
 				if err != nil {
+					// Every failure is common to all seeds, so the
+					// other workers stop on their own.
 					failOnce.Do(func() { failure = err })
-					stop()
 					return
 				}
 				costs[seed] = cost
