@@ -7,6 +7,9 @@
 // both. Each day it studies the reviews that are due and then introduces new
 // cards, within the daily limits of Config. Cards that do not fit in a day wait
 // for the next one. SimulateSummary returns only the totals of the same run.
+//
+// ConfigFromHistory estimates a Config from a person's review history, in place
+// of the averages in DefaultConfig.
 package simulator
 
 import (
