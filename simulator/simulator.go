@@ -3,13 +3,15 @@
 // configuration. It ports the simulator from fsrs-rs (src/simulation.rs) to Go
 // and supports FSRS-6 only.
 //
-// Simulate runs a deck of new cards day by day. Each day it studies the reviews
-// that are due and then introduces new cards, within the daily limits of
-// Config. Cards that do not fit in a day wait for the next one.
+// Simulate runs a deck day by day, starting from existing cards, new cards or
+// both. Each day it studies the reviews that are due and then introduces new
+// cards, within the daily limits of Config. Cards that do not fit in a day wait
+// for the next one. SimulateSummary returns only the totals of the same run.
 package simulator
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -24,8 +26,15 @@ const (
 	relearningCosts
 )
 
-// Simulate studies a deck of Config.DeckSize new cards for Config.LearnSpan
-// days and returns the daily series and the final cards.
+// Simulate studies a deck of Config.DeckSize cards for Config.LearnSpan days
+// and returns the daily series and the final cards.
+//
+// The deck starts with the existing cards, which may be nil, and is filled with
+// new cards. More existing cards than DeckSize, or one with invalid values, is
+// an error. The slice is not modified, and Result.Cards keeps its order.
+// Existing cards that are overdue are due on the first day. The ones in the New
+// state are introduced before the generated cards, whatever their Due, and the
+// ones in Learning or Relearning are treated as reviews.
 //
 // A review postponed by a daily limit is evaluated with the longer elapsed
 // time. A card suspended by Config.SuspendAfterLapses is not reviewed again,
@@ -39,19 +48,58 @@ const (
 //
 // The same arguments always give the same result on a given platform, and a
 // longer LearnSpan does not change the earlier days. With a LearnSpan of 0 the
-// daily series are empty and every card is still new.
-func Simulate(config Config, params fsrs.Parameters, seed uint64) (Result, error) {
-	if err := config.Validate(); err != nil {
-		return Result{}, err
-	}
-	scheduler, err := fsrs.NewFSRSWithError(params)
+// daily series are empty and no card is studied.
+func Simulate(config Config, params fsrs.Parameters, seed uint64, existing []Card) (Result, error) {
+	s, err := prepare(&config, params, seed, existing)
 	if err != nil {
 		return Result{}, err
 	}
-
-	s := newSimulation(&config, &scheduler.Parameters, rand.New(rand.NewPCG(seed, 0)).Float64)
+	s.result.MemorizedCountPerDay = make([]float64, config.LearnSpan)
 	s.run()
 	return s.result, nil
+}
+
+// SimulateSummary runs the same simulation as Simulate and returns only its
+// totals, which are equal to the ones of the full result. It is faster because
+// it estimates the memorized cards only on the last day.
+func SimulateSummary(config Config, params fsrs.Parameters, seed uint64, existing []Card) (SummaryResult, error) {
+	s, err := prepare(&config, params, seed, existing)
+	if err != nil {
+		return SummaryResult{}, err
+	}
+	s.run()
+
+	summary := SummaryResult{Cards: s.result.Cards}
+	for day := range config.LearnSpan {
+		summary.ReviewCount += s.result.ReviewCountPerDay[day]
+		summary.LearnCount += s.result.LearnCountPerDay[day]
+		summary.Cost += s.result.CostPerDay[day]
+	}
+	if config.LearnSpan > 0 {
+		summary.Memorized = s.memorized(config.LearnSpan - 1)
+	}
+	return summary, nil
+}
+
+// prepare validates the input of a run and sets it up.
+func prepare(config *Config, params fsrs.Parameters, seed uint64, existing []Card) (*simulation, error) {
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	scheduler, err := fsrs.NewFSRSWithError(params)
+	if err != nil {
+		return nil, err
+	}
+	if len(existing) > config.DeckSize {
+		return nil, &fsrs.Error{Code: fsrs.ErrCodeInvalidInput, Message: fmt.Sprintf("simulator: %d existing cards do not fit in Config.DeckSize %d", len(existing), config.DeckSize)}
+	}
+	for i := range existing {
+		if err := existing[i].validate(i); err != nil {
+			return nil, err
+		}
+	}
+	draw := rand.New(rand.NewPCG(seed, 0)).Float64
+	return newSimulation(config, &scheduler.Parameters, draw, existing), nil
 }
 
 // simulation holds the state of a run in progress.
@@ -69,14 +117,15 @@ type simulation struct {
 	// dueByDay holds the indexes into result.Cards of the reviews due on each
 	// day. Suspended cards and cards due after the last day are left out.
 	dueByDay [][]int
-	// nextNew is the index of the first card not introduced yet. New cards
-	// are at the end of the deck and are introduced in order.
+	// nextNew is the index from which to look for the next new card. New
+	// cards are introduced in deck order.
 	nextNew    int
 	introduced uint64
-	result     Result
+	// result.MemorizedCountPerDay is nil when the series is not needed.
+	result Result
 }
 
-func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64) *simulation {
+func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64, existing []Card) *simulation {
 	days := config.LearnSpan
 	// NextState is the only public source of the interval formula. Any rating
 	// gives the same ratio.
@@ -89,7 +138,6 @@ func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64)
 		maxInterval:          max(math.Floor(min(config.MaximumInterval, params.MaximumInterval)), 1),
 		dueByDay:             make([][]int, days),
 		result: Result{
-			MemorizedCountPerDay:  make([]float64, days),
 			ReviewCountPerDay:     make([]uint64, days),
 			LearnCountPerDay:      make([]uint64, days),
 			CostPerDay:            make([]float64, days),
@@ -97,6 +145,13 @@ func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64)
 			IntroducedCountPerDay: make([]uint64, days),
 			Cards:                 make([]Card, config.DeckSize),
 		},
+	}
+	copy(s.result.Cards, existing)
+	for i := range existing {
+		if existing[i].State != fsrs.New {
+			s.introduced++
+			s.enqueue(i)
+		}
 	}
 	return s
 }
@@ -108,24 +163,38 @@ func (s *simulation) run() {
 	}
 	// As in fsrs-rs, new cards are planned at LearnLimit per day, and the ones
 	// already late wait for the day after the run.
-	for i := s.nextNew; i < len(s.result.Cards); i++ {
+	position := 0
+	for _, learned := range s.result.LearnCountPerDay {
+		position += int(learned)
+	}
+	for ; s.findNew(); s.nextNew++ {
 		due := s.config.LearnSpan
 		if s.config.LearnLimit > 0 {
-			due = max(due, i/s.config.LearnLimit)
+			due = max(due, position/s.config.LearnLimit)
 		}
-		s.result.Cards[i].Due = float64(due)
+		s.result.Cards[s.nextNew].Due = float64(due)
+		position++
 	}
 }
 
-// enqueue adds a reviewed card to the day it is due, if the run reaches that
-// day and the card is not suspended.
+// findNew moves nextNew to the next new card and reports whether there is one.
+func (s *simulation) findNew() bool {
+	cards := s.result.Cards
+	for s.nextNew < len(cards) && cards[s.nextNew].State != fsrs.New {
+		s.nextNew++
+	}
+	return s.nextNew < len(cards)
+}
+
+// enqueue adds a reviewed card to the day it is due, or to the first day when
+// it is overdue, if the run reaches that day and the card is not suspended.
 func (s *simulation) enqueue(index int) {
 	card := &s.result.Cards[index]
 	if limit := s.config.SuspendAfterLapses; limit > 0 && card.Lapses >= uint64(limit) {
 		return
 	}
-	if card.Due < float64(len(s.dueByDay)) {
-		day := int(card.Due)
+	if due := max(card.Due, 0); due < float64(len(s.dueByDay)) {
+		day := int(due)
 		s.dueByDay[day] = append(s.dueByDay[day], index)
 	}
 }
@@ -150,21 +219,33 @@ func (s *simulation) runDay(day int) {
 	}
 	s.dueByDay[day] = nil
 
-	for s.nextNew < len(cards) && s.canLearn(day) {
+	for s.canLearn(day) && s.findNew() {
 		s.learn(&cards[s.nextNew], day)
 		s.enqueue(s.nextNew)
-		s.nextNew++
 	}
 
 	s.result.IntroducedCountPerDay[day] = s.introduced
-	// Summing in deck order keeps the series identical for any LearnSpan.
-	memorized := 0.0
-	for i := range cards {
-		if card := &cards[i]; card.State != fsrs.New {
-			memorized += s.params.ForgettingCurve(float64(day)-card.LastDate, card.Stability)
+	if s.result.MemorizedCountPerDay != nil {
+		s.result.MemorizedCountPerDay[day] = s.memorized(day)
+	}
+}
+
+// memorized sums the recall probabilities at the end of a day. Summing in deck
+// order keeps the estimate identical for any LearnSpan.
+func (s *simulation) memorized(day int) float64 {
+	total := 0.0
+	for i := range s.result.Cards {
+		if card := &s.result.Cards[i]; card.State != fsrs.New {
+			total += s.params.ForgettingCurve(elapsedDays(card, day), card.Stability)
 		}
 	}
-	s.result.MemorizedCountPerDay[day] = memorized
+	return total
+}
+
+// elapsedDays counts the days since the last review as whole calendar days,
+// like the scheduler. Only existing cards can have a fractional LastDate.
+func elapsedDays(card *Card, day int) float64 {
+	return float64(day) - math.Floor(card.LastDate)
 }
 
 // withinCost reports whether another card can start on a day. The limit is
@@ -214,7 +295,7 @@ func (s *simulation) learn(card *Card, day int) {
 
 // review rates a card that is due, with its relearning steps when forgotten.
 func (s *simulation) review(card *Card, day int) {
-	elapsed := float64(day) - card.LastDate
+	elapsed := elapsedDays(card, day)
 	recalled := s.draw() < s.params.ForgettingCurve(elapsed, card.Stability)
 	rating := fsrs.Again
 	if recalled {
