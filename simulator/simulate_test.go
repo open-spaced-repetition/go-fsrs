@@ -673,14 +673,14 @@ func TestSimulateExistingCardsWithoutStudy(t *testing.T) {
 	cfg.LearnLimit = 0
 	cfg.SuspendAfterLapses = 1
 	existing := []Card{
-		// The overdue card already has one lapse, so it starts suspended.
+		// The overdue card is past the lapse limit, so it starts suspended.
 		reviewCard("suspended", 5, -20, -15),
 		reviewCard("review", 5, -1, 2),
 		reviewCard("learning", 5, -0.25, 2.5),
 		reviewCard("relearning", 5, -2.5, 2.5),
 	}
-	for i := range existing[1:] {
-		existing[i+1].Lapses = 0
+	for i, lapses := range []uint64{2, 0, 0, 0} {
+		existing[i].Lapses = lapses
 	}
 	existing[2].State = fsrs.Learning
 	existing[3].State = fsrs.Relearning
@@ -724,6 +724,7 @@ func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 	lowest, highest := valid, valid
 	lowest.State, lowest.Stability, lowest.Difficulty = fsrs.Learning, fsrs.SMin, fsrs.DMin
 	highest.State, highest.Stability, highest.Difficulty = fsrs.Relearning, fsrs.SMax, fsrs.DMax
+	lowest.LastDate = -0.25
 	if _, err := Simulate(cfg, params, 1, []Card{lowest, highest}); err != nil {
 		t.Errorf("values at the exact bounds: error = %v, want nil", err)
 	}
@@ -753,6 +754,7 @@ func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 		{"difficulty above the maximum", "Difficulty", func(c *Card) { c.Difficulty = 10.1 }},
 		{"NaN difficulty", "Difficulty", func(c *Card) { c.Difficulty = math.NaN() }},
 		{"reviewed on the first day", "LastDate", func(c *Card) { c.LastDate = 0 }},
+		{"reviewed after the first day", "LastDate", func(c *Card) { c.LastDate = 1 }},
 		{"infinite last date", "LastDate", func(c *Card) { c.LastDate = math.Inf(-1) }},
 		{"NaN due", "Due", func(c *Card) { c.Due = math.NaN() }},
 		{"infinite interval", "Interval", func(c *Card) { c.Interval = math.Inf(1) }},
@@ -775,6 +777,8 @@ func TestSimulateSummaryMatchesResult(t *testing.T) {
 	limited.SuspendAfterLapses = 2
 	noDays := limited
 	noDays.LearnSpan = 0
+	oneDay := limited
+	oneDay.LearnSpan = 1
 
 	for _, tc := range []struct {
 		name     string
@@ -784,6 +788,7 @@ func TestSimulateSummaryMatchesResult(t *testing.T) {
 		{"new deck", limited, nil},
 		{"existing cards", limited, existing},
 		{"no days", noDays, existing},
+		{"one day", oneDay, existing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := Simulate(tc.cfg, params, 9, tc.existing)
