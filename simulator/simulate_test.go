@@ -667,6 +667,16 @@ func TestSimulateExistingCards(t *testing.T) {
 	}
 }
 
+func TestSimulateOverdueCardsHaveNoPriority(t *testing.T) {
+	cfg := fixedRatingConfig(2, 1)
+	cfg.ReviewLimit = 1
+	existing := []Card{reviewCard("overdue", 8, -20, -15), reviewCard("due today", 3, -5, 0)}
+	got := runScripted(cfg, fsrs.DefaultParam(), 0, existing...)
+	if got.Cards[0].Due != 1 || got.Cards[0].Reps != 4 || got.Cards[1].LastDate != 0 {
+		t.Errorf("cards = %+v, want the easier card studied and the overdue one postponed", got.Cards)
+	}
+}
+
 func TestSimulateExistingCardsWithoutStudy(t *testing.T) {
 	params := fsrs.DefaultParam()
 	cfg := fixedRatingConfig(5, 2)
