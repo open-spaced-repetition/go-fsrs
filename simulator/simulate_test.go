@@ -609,15 +609,18 @@ func TestSimulateExistingCards(t *testing.T) {
 	params := fsrs.DefaultParam()
 	learning := reviewCard("learning", 5, -1, 1)
 	learning.State = fsrs.Learning
+	relearning := reviewCard("relearning", 5, -4, 1)
+	relearning.State = fsrs.Relearning
 	existing := []Card{
 		{ID: "new", Due: 50},
 		reviewCard("overdue", 5, -20, -15),
 		reviewCard("due later", 5, -3, 2),
 		learning,
 		reviewCard("fractional", 5, -0.25, 0.75),
+		relearning,
 	}
 	before := slices.Clone(existing)
-	cfg := fixedRatingConfig(6, 3)
+	cfg := fixedRatingConfig(7, 3)
 	cfg.LearnLimit = 1
 
 	got := runScripted(cfg, params, 0, existing...)
@@ -625,13 +628,13 @@ func TestSimulateExistingCards(t *testing.T) {
 		t.Errorf("existing cards were modified: %+v", existing)
 	}
 	// The card learned on day 0 is also due on day 2.
-	if want := []uint64{2, 1, 2}; !slices.Equal(got.ReviewCountPerDay, want) {
+	if want := []uint64{2, 2, 2}; !slices.Equal(got.ReviewCountPerDay, want) {
 		t.Errorf("reviewed = %v, want %v", got.ReviewCountPerDay, want)
 	}
 	if want := []uint64{1, 1, 0}; !slices.Equal(got.LearnCountPerDay, want) {
 		t.Errorf("learned = %v, want %v", got.LearnCountPerDay, want)
 	}
-	if want := []uint64{5, 6, 6}; !slices.Equal(got.IntroducedCountPerDay, want) {
+	if want := []uint64{6, 7, 7}; !slices.Equal(got.IntroducedCountPerDay, want) {
 		t.Errorf("introduced = %v, want %v", got.IntroducedCountPerDay, want)
 	}
 
@@ -646,6 +649,7 @@ func TestSimulateExistingCards(t *testing.T) {
 		{"due later", 2, 5, 5},
 		{"learning", 1, 2, 5},
 		{"fractional", 0, 1, 5},
+		{"relearning", 1, 5, 5},
 		{"", 1, 0, 1},
 	} {
 		card := got.Cards[i]
@@ -665,19 +669,35 @@ func TestSimulateExistingCards(t *testing.T) {
 
 func TestSimulateExistingCardsWithoutStudy(t *testing.T) {
 	params := fsrs.DefaultParam()
-	cfg := fixedRatingConfig(4, 2)
+	cfg := fixedRatingConfig(5, 2)
 	cfg.LearnLimit = 0
 	cfg.SuspendAfterLapses = 1
-	// The overdue card already has one lapse, so it starts suspended.
-	existing := []Card{reviewCard("suspended", 5, -20, -15), reviewCard("after the run", 5, -1, 2)}
-	existing[1].Lapses = 0
+	existing := []Card{
+		// The overdue card already has one lapse, so it starts suspended.
+		reviewCard("suspended", 5, -20, -15),
+		reviewCard("review", 5, -1, 2),
+		reviewCard("learning", 5, -0.25, 2.5),
+		reviewCard("relearning", 5, -2.5, 2.5),
+	}
+	for i := range existing[1:] {
+		existing[i+1].Lapses = 0
+	}
+	existing[2].State = fsrs.Learning
+	existing[3].State = fsrs.Relearning
 
 	got := runScripted(cfg, params, 0, existing...)
-	if !slices.Equal(got.Cards[:2], existing) {
-		t.Errorf("cards = %+v, want them unchanged", got.Cards[:2])
+	if !slices.Equal(got.Cards[:4], existing) {
+		t.Errorf("cards = %+v, want them unchanged", got.Cards[:4])
+	}
+	if want := []uint64{4, 4}; !slices.Equal(got.IntroducedCountPerDay, want) {
+		t.Errorf("introduced = %v, want %v", got.IntroducedCountPerDay, want)
 	}
 	for day, memorized := range got.MemorizedCountPerDay {
-		want := params.ForgettingCurve(float64(20+day), 5) + params.ForgettingCurve(float64(1+day), 5)
+		want := 0.0
+		// Fractional dates count as whole days since the last review.
+		for _, elapsed := range []int{20, 1, 1, 3} {
+			want += params.ForgettingCurve(float64(elapsed+day), 5)
+		}
 		if memorized != want {
 			t.Errorf("day %d: memorized = %v, want %v", day, memorized, want)
 		}
@@ -700,6 +720,12 @@ func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 	valid := reviewCard("valid", 5, -1, 1)
 	if _, err := Simulate(cfg, params, 1, []Card{valid, valid}); err != nil {
 		t.Errorf("as many existing cards as DeckSize: error = %v, want nil", err)
+	}
+	lowest, highest := valid, valid
+	lowest.State, lowest.Stability, lowest.Difficulty = fsrs.Learning, fsrs.SMin, fsrs.DMin
+	highest.State, highest.Stability, highest.Difficulty = fsrs.Relearning, fsrs.SMax, fsrs.DMax
+	if _, err := Simulate(cfg, params, 1, []Card{lowest, highest}); err != nil {
+		t.Errorf("values at the exact bounds: error = %v, want nil", err)
 	}
 
 	reject := func(name, message string, existing []Card) {
@@ -725,6 +751,7 @@ func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 		{"NaN stability", "Stability", func(c *Card) { c.Stability = math.NaN() }},
 		{"zero difficulty", "Difficulty", func(c *Card) { c.Difficulty = 0 }},
 		{"difficulty above the maximum", "Difficulty", func(c *Card) { c.Difficulty = 10.1 }},
+		{"NaN difficulty", "Difficulty", func(c *Card) { c.Difficulty = math.NaN() }},
 		{"reviewed on the first day", "LastDate", func(c *Card) { c.LastDate = 0 }},
 		{"infinite last date", "LastDate", func(c *Card) { c.LastDate = math.Inf(-1) }},
 		{"NaN due", "Due", func(c *Card) { c.Due = math.NaN() }},
