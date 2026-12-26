@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -275,12 +276,87 @@ func TestConfigFromHistoryDurations(t *testing.T) {
 
 func TestConfigFromHistoryWithoutDurations(t *testing.T) {
 	history := []ReviewRecord{{CardID: "a", Review: historyCutoff, State: fsrs.New, Rating: fsrs.Hard}}
-	got := mustConfigFromHistory(t, history, historyCutoff, false)
-	if want := DefaultConfig().StateRatingCosts; got.StateRatingCosts != want {
-		t.Errorf("costs = %v, want the defaults %v", got.StateRatingCosts, want)
+	for smooth, wantFirst := range map[bool][4]float64{
+		false: {0, 1, 0, 0},
+		true:  {12.0 / 51, 5.7 / 51, 24.75 / 51, 8.55 / 51},
+	} {
+		got := mustConfigFromHistory(t, history, historyCutoff, smooth)
+		if want := DefaultConfig().StateRatingCosts; got.StateRatingCosts != want {
+			t.Errorf("smooth %v: costs = %v, want the defaults %v", smooth, got.StateRatingCosts, want)
+		}
+		for i, want := range wantFirst {
+			assertClose(t, "FirstRatingProb["+strconv.Itoa(i)+"]", got.FirstRatingProb[i], want, 1e-12)
+		}
 	}
+}
+
+// A single Good answer leaves most estimates without data. As in fsrs-rs, those
+// count every outcome once before blending, and costs stay at their defaults.
+func TestConfigFromHistorySparse(t *testing.T) {
+	defaults := DefaultConfig()
+	good := []float64{0, 0, 1, 0}
+	unseen := []float64{1, 1, 1, 1}
+	for _, tc := range []struct {
+		state         fsrs.State
+		first, review []float64
+		costRow       int
+	}{
+		{fsrs.New, good, unseen[1:], learningCosts},
+		{fsrs.Learning, good, unseen[1:], learningCosts},
+		{fsrs.Review, unseen, good[1:], reviewCosts},
+		// A day that starts in relearning says nothing about either rating.
+		{fsrs.Relearning, unseen, unseen[1:], relearningCosts},
+	} {
+		for _, smooth := range []bool{false, true} {
+			got := mustConfigFromHistory(t, []ReviewRecord{answerAt("a", 0, tc.state, fsrs.Good)}, historyCutoff, smooth)
+			// Smoothing adds the defaults with the weight of 50 answers.
+			strength := 0.0
+			if smooth {
+				strength = 50
+			}
+			check := func(name string, got, standard, counts []float64) {
+				t.Helper()
+				total := 0.0
+				for _, count := range counts {
+					total += count
+				}
+				for i := range counts {
+					want := (counts[i] + strength*standard[i]) / (total + strength)
+					assertClose(t, tc.state.String()+" "+name+"["+strconv.Itoa(i)+"]", got[i], want, 1e-12)
+				}
+			}
+			check("FirstRatingProb", got.FirstRatingProb[:], defaults.FirstRatingProb[:], tc.first)
+			check("ReviewRatingProb", got.ReviewRatingProb[:], defaults.ReviewRatingProb[:], tc.review)
+			for row := range 3 {
+				check("LearningStepTransitions", got.LearningStepTransitions[row][:], defaults.LearningStepTransitions[row][:], unseen)
+				check("RelearningStepTransitions", got.RelearningStepTransitions[row][:], defaults.RelearningStepTransitions[row][:], unseen)
+			}
+
+			want := [3][4]float64{}
+			want[tc.costRow][2] = 5
+			if smooth {
+				want = defaults.StateRatingCosts
+				// (5 + 50 * default) / 51, rounded to cents.
+				want[tc.costRow][2] = [3]float64{13.61, 12.24, 12.18}[tc.costRow]
+			}
+			if got.StateRatingCosts != want {
+				t.Errorf("%v, smooth %v: costs = %v, want %v", tc.state, smooth, got.StateRatingCosts, want)
+			}
+		}
+	}
+}
+
+func TestConfigFromHistoryKeepsOrderOfSimultaneousAnswers(t *testing.T) {
+	history := []ReviewRecord{
+		answerAt("a", 0, fsrs.New, fsrs.Hard),
+		answerAt("a", 0, fsrs.Learning, fsrs.Again),
+	}
+	got := mustConfigFromHistory(t, history, historyCutoff, false)
 	if want := [4]float64{0, 1, 0, 0}; got.FirstRatingProb != want {
 		t.Errorf("FirstRatingProb = %v, want %v", got.FirstRatingProb, want)
+	}
+	if want := [4]float64{0.4, 0.2, 0.2, 0.2}; got.LearningStepTransitions[1] != want {
+		t.Errorf("transitions after Hard = %v, want %v", got.LearningStepTransitions[1], want)
 	}
 }
 
@@ -300,6 +376,8 @@ func TestConfigFromHistoryRejectsInvalidRecords(t *testing.T) {
 		var fsrsErr *fsrs.Error
 		if !errors.As(err, &fsrsErr) || fsrsErr.Code != fsrs.ErrCodeInvalidInput {
 			t.Errorf("%s: error = %v, want code %v", name, err, fsrs.ErrCodeInvalidInput)
+		} else if !strings.Contains(fsrsErr.Message, "review record 1:") {
+			t.Errorf("%s: error = %v, want it to name record 1", name, err)
 		}
 	}
 }

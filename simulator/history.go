@@ -46,7 +46,8 @@ const (
 // simulation reflects how a person studies. It ports extract_simulator_config
 // from fsrs-rs. The deck size, horizon and daily limits keep their defaults.
 //
-// The history can be in any order and is not modified. dayCutoff is any instant
+// The history can be in any order and is not modified. Answers of a card at the
+// same instant are read in the order given. dayCutoff is any instant
 // at which a study day ends, for example today at 4:00 in the user's time zone,
 // and days are counted from it in periods of 24 hours. The zero time ends the
 // days at midnight UTC.
@@ -54,7 +55,7 @@ const (
 // With smooth, each estimate is blended with its default, and the default
 // weighs less as the number of answers grows. This is recommended, because
 // estimates from few answers are noisy. Without it, a rating that was never
-// timed costs 0 and a step that was never seen has equal probabilities.
+// timed costs 0, and probabilities with no answers to estimate them are equal.
 //
 // A history with no answers to count returns DefaultConfig. Unlike in fsrs-rs,
 // when none of the answers has a usable Duration only the costs keep their
