@@ -9,7 +9,8 @@
 // for the next one. SimulateSummary returns only the totals of the same run.
 //
 // ExpectedWorkload and ExpectedWorkloadWithExistingCards estimate the study time
-// directly, without random sampling or daily limits.
+// directly, without random sampling. They ignore the daily limits, except that a
+// deck still introduces new cards at Config.LearnLimit per day.
 //
 // ConfigFromHistory estimates a Config from a person's review history, in place
 // of the averages in DefaultConfig.

@@ -75,6 +75,13 @@ type workloadEstimator struct {
 	// logStabilities is how many stabilities are on the logarithmic part.
 	logStabilities int
 
+	// relearned holds the relearning steps of each kind of lapse, and lapsed
+	// the memory state that each kind starts from. Following the steps is
+	// slow, so lapses that end in the same grid state share them.
+	kinds     map[nextReview]int32
+	lapsed    []fsrs.MemoryState
+	relearned []relearning
+
 	// costs holds, by day and then by state, the expected cost from that day
 	// on of a card due that day. The row after the last day is zero.
 	costs []float32
@@ -91,7 +98,7 @@ type weightedReview struct {
 }
 
 func newWorkloadEstimator(config *Config, params *fsrs.Parameters) *workloadEstimator {
-	e := &workloadEstimator{config: config, params: params, intervals: newIntervalRule(config, params)}
+	e := &workloadEstimator{config: config, params: params, intervals: newIntervalRule(config, params), kinds: make(map[nextReview]int32)}
 
 	logLimit := math.Log(min(longStabilityStep/(1-math.Exp(-logStabilityStep)), gridMaxStability))
 	for i := 0; ; i++ {
@@ -146,16 +153,13 @@ func (e *workloadEstimator) next(memory fsrs.MemoryState) nextReview {
 // leads only to later days, so their costs are already known.
 func (e *workloadEstimator) computeCosts() {
 	states := e.states()
-	// Each state has the three passing ratings and one kind of lapse. Lapses
-	// that end in the same state share the outcome of their relearning steps.
+	// Each state has the three passing ratings and one kind of lapse.
 	passes := make([][3]weightedReview, states)
 	lapses := make([]struct {
 		kind        int32
 		probability float32
 	}, states)
 	reviewCost := make([]float32, states)
-	kinds := make(map[nextReview]int32)
-	var lapsed []fsrs.MemoryState
 
 	costs := &e.config.StateRatingCosts[reviewCosts]
 	for state := range states {
@@ -173,29 +177,18 @@ func (e *workloadEstimator) computeCosts() {
 			passes[state][i] = weightedReview{e.next(pass), float32(probability[i+1])}
 		}
 
-		lapse := e.next(next.Again.Memory)
-		kind, known := kinds[lapse]
-		if !known {
-			kind = int32(len(lapsed))
-			kinds[lapse] = kind
-			lapsed = append(lapsed, next.Again.Memory)
-		}
-		lapses[state].kind = kind
+		lapses[state].kind = e.lapseKind(next.Again.Memory)
 		lapses[state].probability = float32(probability[0])
 	}
 
-	relearned, relearningCost := e.relearnAll(lapsed)
+	e.relearnNew()
 
 	days := e.config.LearnSpan
 	e.costs = make([]float32, (days+1)*states)
-	lapseCost := make([]float32, len(relearned))
+	lapseCost := make([]float32, len(e.relearned))
 	for day := days - 1; day >= 0; day-- {
-		for kind, outcomes := range relearned {
-			cost := relearningCost[kind]
-			for _, o := range outcomes {
-				cost += float32(o.probability * e.costFrom(day, o.nextReview))
-			}
-			lapseCost[kind] = cost
+		for kind := range lapseCost {
+			lapseCost[kind] = e.costAfterLapse(day, int32(kind))
 		}
 		row := e.costs[day*states:][:states]
 		for state := range row {
@@ -225,44 +218,71 @@ func (e *workloadEstimator) ratingProbabilities(elapsed, stability float64) [4]f
 	return [4]float64{1 - recall, recall * passes[0], recall * passes[1], recall * passes[2]}
 }
 
-// relearnAll calls relearn for each memory state, on up to GOMAXPROCS
-// goroutines.
-func (e *workloadEstimator) relearnAll(lapsed []fsrs.MemoryState) ([][]weightedReview, []float32) {
-	outcomes := make([][]weightedReview, len(lapsed))
-	costs := make([]float32, len(lapsed))
+// relearning is where the relearning steps of a lapse lead and their expected
+// cost.
+type relearning struct {
+	outcomes []weightedReview
+	cost     float64
+}
+
+// lapseKind returns the index in relearned of the lapses that leave a card in
+// the grid state and interval of memory, adding it when it is new.
+func (e *workloadEstimator) lapseKind(memory fsrs.MemoryState) int32 {
+	next := e.next(memory)
+	kind, known := e.kinds[next]
+	if !known {
+		kind = int32(len(e.lapsed))
+		e.kinds[next] = kind
+		e.lapsed = append(e.lapsed, memory)
+	}
+	return kind
+}
+
+// relearnNew follows the relearning steps of the kinds added since the last
+// call, on up to GOMAXPROCS goroutines.
+func (e *workloadEstimator) relearnNew() {
+	done := len(e.relearned)
+	e.relearned = append(e.relearned, make([]relearning, len(e.lapsed)-done)...)
 	var wg sync.WaitGroup
 	var next atomic.Int64
-	for range min(runtime.GOMAXPROCS(0), len(lapsed)) {
+	next.Store(int64(done))
+	for range min(runtime.GOMAXPROCS(0), len(e.lapsed)-done) {
 		wg.Go(func() {
-			for i := int(next.Add(1)) - 1; i < len(lapsed); i = int(next.Add(1)) - 1 {
-				var cost float64
-				outcomes[i], cost = e.relearn(lapsed[i])
-				costs[i] = float32(cost)
+			for i := int(next.Add(1)) - 1; i < len(e.lapsed); i = int(next.Add(1)) - 1 {
+				e.relearned[i] = e.relearn(e.lapsed[i])
 			}
 		})
 	}
 	wg.Wait()
-	return outcomes, costs
 }
 
-// relearn returns where the relearning steps of a lapse lead and their expected
-// cost.
-func (e *workloadEstimator) relearn(memory fsrs.MemoryState) ([]weightedReview, float64) {
-	var outcomes []weightedReview
+func (e *workloadEstimator) relearn(memory fsrs.MemoryState) relearning {
+	var r relearning
 	index := make(map[nextReview]int)
-	total := 0.0
-	e.relearningSteps().walk(memory, noFirstRating, func(memory fsrs.MemoryState, probability, cost float64) {
-		total += float64(probability * cost)
+	s := steps{e.params, &e.config.StateRatingCosts[relearningCosts], &e.config.RelearningStepTransitions, e.config.RelearningStepCount}
+	s.walk(memory, noFirstRating, func(memory fsrs.MemoryState, probability, cost float64) {
+		r.cost += float64(probability * cost)
 		next := e.next(memory)
 		i, known := index[next]
 		if !known {
-			i = len(outcomes)
+			i = len(r.outcomes)
 			index[next] = i
-			outcomes = append(outcomes, weightedReview{nextReview: next})
+			r.outcomes = append(r.outcomes, weightedReview{nextReview: next})
 		}
-		outcomes[i].probability += float32(probability)
+		r.outcomes[i].probability += float32(probability)
 	})
-	return outcomes, total
+	return r
+}
+
+// costAfterLapse returns the expected cost, after the failed review itself, of
+// a card that lapses on a day.
+func (e *workloadEstimator) costAfterLapse(day int, kind int32) float32 {
+	r := &e.relearned[kind]
+	cost := float32(r.cost)
+	for _, o := range r.outcomes {
+		cost += float32(o.probability * e.costFrom(day, o.nextReview))
+	}
+	return cost
 }
 
 // deck returns the expected cost of the existing cards and of the new ones that
@@ -311,10 +331,9 @@ func (e *workloadEstimator) existingCard(card *Card) float64 {
 	probability := e.ratingProbabilities(elapsed, card.Stability)
 	costs := &e.config.StateRatingCosts[reviewCosts]
 
-	total := 0.0
-	e.relearningSteps().walk(next.Again.Memory, noFirstRating, func(memory fsrs.MemoryState, path, cost float64) {
-		total += float64(probability[0] * path * (costs[0] + cost + float64(e.costFrom(day, e.next(memory)))))
-	})
+	lapse := e.lapseKind(next.Again.Memory)
+	e.relearnNew()
+	total := float64(probability[0] * (costs[0] + float64(e.costAfterLapse(day, lapse))))
 	for i, pass := range [3]fsrs.MemoryState{next.Hard.Memory, next.Good.Memory, next.Easy.Memory} {
 		total += float64(probability[i+1] * (costs[i+1] + float64(e.costFrom(day, e.next(pass)))))
 	}
@@ -323,8 +342,4 @@ func (e *workloadEstimator) existingCard(card *Card) float64 {
 
 func (e *workloadEstimator) learningSteps() steps {
 	return steps{e.params, &e.config.StateRatingCosts[learningCosts], &e.config.LearningStepTransitions, e.config.LearningStepCount}
-}
-
-func (e *workloadEstimator) relearningSteps() steps {
-	return steps{e.params, &e.config.StateRatingCosts[relearningCosts], &e.config.RelearningStepTransitions, e.config.RelearningStepCount}
 }

@@ -164,6 +164,14 @@ func TestWorkloadDeck(t *testing.T) {
 		t.Errorf("one more card in progress: got %v, want more than %v", got, empty)
 	}
 
+	// Two cards a day leave 40 of the 100 for after the last day.
+	e.config.DeckSize = 100
+	studied := 0.0
+	for day := range config.LearnSpan {
+		studied += 2 * e.newCard(day)
+	}
+	assertClose(t, "more new cards than days", estimate(), studied, 1e-9)
+
 	e.config.LearnLimit = 0
 	one := estimate(review)
 	assertClose(t, "two equal cards", estimate(review, review), 2*one, 1e-9)
@@ -228,6 +236,33 @@ func TestExpectedWorkloadInput(t *testing.T) {
 	}
 }
 
+func TestStepsWalkCosts(t *testing.T) {
+	params := fsrs.DefaultParam()
+	costs := [4]float64{1, 10, 100, 1000}
+	transitions := [3][4]float64{{0.25, 0, 0.75, 0}, {0, 0, 1, 0}, {0, 0.5, 0, 0.5}}
+	s := steps{&params, &costs, &transitions, 2}
+	type end struct{ probability, cost float64 }
+	var got []end
+	s.walk(fsrs.MemoryState{Stability: 3, Difficulty: 6}, fsrs.Good, func(_ fsrs.MemoryState, p, cost float64) {
+		got = append(got, end{p, cost})
+	})
+	// The first Good completes one of the two steps, and Hard completes none.
+	if want := []end{{0.5, 100 + 10 + 100}, {0.5, 100 + 1000}}; !slices.Equal(got, want) {
+		t.Errorf("after Good: got %v, want %v", got, want)
+	}
+
+	s.count = 1
+	got = nil
+	s.walk(fsrs.MemoryState{Stability: 3, Difficulty: 6}, noFirstRating, func(_ fsrs.MemoryState, p, cost float64) {
+		got = append(got, end{p, cost})
+	})
+	// The lapse is not charged, and the draws stop after five.
+	want := []end{{1.0 / 1024, 5}, {3.0 / 1024, 104}, {3.0 / 256, 103}, {3.0 / 64, 102}, {3.0 / 16, 101}, {3.0 / 4, 100}}
+	if !slices.Equal(got, want) {
+		t.Errorf("after a lapse: got %v, want %v", got, want)
+	}
+}
+
 // walk must describe the distribution that simulateSteps samples from.
 func TestStepsWalkMatchesSampling(t *testing.T) {
 	const samples = 2_000
@@ -251,8 +286,8 @@ func TestStepsWalkMatchesSampling(t *testing.T) {
 				sampledStability += math.Log(end.Stability) / samples
 			}
 			assertClose(t, "total probability", total, 1, 1e-3)
-			assertClose(t, "cost", cost, sampledCost, 1.7)
-			assertClose(t, "log stability", stability, sampledStability, 0.11)
+			assertClose(t, "cost", cost, sampledCost, 0.05)
+			assertClose(t, "log stability", stability, sampledStability, 0.1)
 		}
 	}
 }

@@ -63,27 +63,27 @@ type stepPath struct {
 	memory fsrs.MemoryState
 	rating fsrs.Rating
 	cost   float64
-	// remaining is how many steps are left, and completed how many of them
-	// were done since the last Again.
-	remaining, completed int
-	draws                int
+	// target is how many steps the ratings after the first must complete, and
+	// completed how many they have since the last Again.
+	target, completed int
+	draws             int
 }
 
 func (s steps) start(memory fsrs.MemoryState, first fsrs.Rating) stepPath {
-	path := stepPath{memory: memory, rating: first, remaining: s.count}
+	path := stepPath{memory: memory, rating: first, target: s.count}
 	if first == noFirstRating {
 		path.rating = fsrs.Again
 	} else {
 		path.cost = s.costs[first-1]
 	}
 	if path.rating >= fsrs.Good {
-		path.remaining--
+		path.target--
 	}
 	return path
 }
 
 func (s steps) done(path *stepPath) bool {
-	return !s.params.EnableShortTerm || path.completed >= path.remaining ||
+	return !s.params.EnableShortTerm || path.completed >= path.target ||
 		path.rating == fsrs.Easy || path.draws == maxStepDraws
 }
 
