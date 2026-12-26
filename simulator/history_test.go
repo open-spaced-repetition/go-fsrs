@@ -224,6 +224,28 @@ func TestConfigFromHistoryZeroCutoffIsMidnightUTC(t *testing.T) {
 	}
 }
 
+// A cutoff can be any instant, so its fraction of a second counts too.
+func TestStudyDayWithFractionalCutoff(t *testing.T) {
+	cutoff := historyCutoff.Add(500 * time.Millisecond)
+	for _, tc := range []struct {
+		offset time.Duration
+		want   int64
+	}{
+		{-24*time.Hour - 1, -2},
+		{-24 * time.Hour, -1},
+		{-300 * time.Millisecond, -1},
+		{-1, -1},
+		{0, 0},
+		{700 * time.Millisecond, 0},
+		{24*time.Hour - 1, 0},
+		{24 * time.Hour, 1},
+	} {
+		if got := studyDay(cutoff.Add(tc.offset), cutoff); got != tc.want {
+			t.Errorf("study day %v from the cutoff = %d, want %d", tc.offset, got, tc.want)
+		}
+	}
+}
+
 // Only times from 1 ms to under 20 minutes count toward the costs. Ratings
 // count either way.
 func TestConfigFromHistoryDurations(t *testing.T) {
@@ -263,7 +285,12 @@ func TestConfigFromHistoryWithoutDurations(t *testing.T) {
 }
 
 func TestConfigFromHistoryRejectsInvalidRecords(t *testing.T) {
+	// Entries that would be ignored are checked too.
+	cramming := answerAt("a", 0, fsrs.Review, fsrs.Easy+1)
+	cramming.Cramming = true
 	for name, record := range map[string]ReviewRecord{
+		"manual entry":    answerAt("a", 0, fsrs.Relearning+1, fsrs.Manual),
+		"cramming":        cramming,
 		"negative state":  answerAt("a", 0, -1, fsrs.Good),
 		"state too high":  answerAt("a", 0, fsrs.Relearning+1, fsrs.Good),
 		"negative rating": answerAt("a", 0, fsrs.Review, -1),

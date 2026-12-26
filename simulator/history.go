@@ -208,6 +208,9 @@ func groupByCardAndDay(answers []ReviewRecord, dayCutoff time.Time) [][]*ReviewR
 func studyDay(review, dayCutoff time.Time) int64 {
 	const secondsPerDay = 24 * 60 * 60
 	seconds := review.Unix() - dayCutoff.Unix()
+	if review.Nanosecond() < dayCutoff.Nanosecond() {
+		seconds--
+	}
 	day := seconds / secondsPerDay
 	if seconds%secondsPerDay < 0 {
 		day--
