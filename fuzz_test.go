@@ -24,13 +24,14 @@ func TestApplyFuzz(t *testing.T) {
 		}
 	})
 
-	t.Run("fuzz result within expected range at boundary 2.5", func(t *testing.T) {
-		p.EnableFuzz = true
+	t.Run("fuzz starts at 2.5 days", func(t *testing.T) {
 		p.seed = "test-seed-2.5"
-		minInterval, maxInterval := getFuzzRange(3, 0, p.MaximumInterval)
-		got := p.ApplyFuzz(2.5, 0, true)
-		if got < float64(minInterval) || got > float64(maxInterval) {
-			t.Errorf("expected result in [%d, %d], got=%v", minInterval, maxInterval, got)
+		want := applyFuzz(2.5, 0, p.MaximumInterval, Alea(p.seed).Double())
+		if want == 2.5 {
+			t.Fatal("the seed gives no fuzz")
+		}
+		if got := p.ApplyFuzz(2.5, 0, true); got != want {
+			t.Errorf("expected %v, got=%v", want, got)
 		}
 	})
 
@@ -229,6 +230,71 @@ func TestSchedulerDrawsFuzzOnlyWhenNeeded(t *testing.T) {
 			s.fuzzedInterval(tc.stability, 90)
 			if drawn := s.fuzzFactor >= 0; drawn != tc.drawn {
 				t.Errorf("fuzz factor drawn = %v, want %v", drawn, tc.drawn)
+			}
+		})
+	}
+}
+
+// The intervals were recorded when every rating still seeded its own generator.
+func TestFuzzedSchedules(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	card := func(state State, stability float64, daysAgo int) Card {
+		return Card{State: state, Stability: stability, Difficulty: 5, Reps: 4, LastReview: start.AddDate(0, 0, -daysAgo)}
+	}
+	for _, tc := range []struct {
+		name     string
+		longTerm bool
+		steps    []float64
+		card     Card
+		// want holds the days for Again, Hard, Good and Easy, on consecutive
+		// minutes, which only change the seed.
+		want [3][4]uint64
+	}{
+		{"basic new", false, nil, Card{}, [3][4]uint64{{1, 1, 2, 10}, {1, 1, 2, 9}, {1, 1, 2, 9}}},
+		{"basic learning", false, nil, card(Learning, 20, 21), [3][4]uint64{{2, 43, 60, 95}, {2, 43, 60, 94}, {2, 45, 62, 97}}},
+		{"basic relearning", false, nil, card(Relearning, 40, 60), [3][4]uint64{{4, 98, 135, 218}, {4, 99, 137, 220}, {3, 95, 131, 212}}},
+		{"basic review", false, nil, card(Review, 60, 70), [3][4]uint64{{3, 124, 167, 262}, {2, 118, 159, 250}, {3, 127, 170, 267}}},
+		{"basic review with steps", false, []float64{10}, card(Review, 60, 70), [3][4]uint64{{0, 124, 167, 262}, {0, 118, 159, 250}, {0, 127, 170, 267}}},
+		{"basic early review", false, nil, card(Review, 30, 2), [3][4]uint64{{2, 35, 37, 42}, {2, 34, 36, 41}, {2, 31, 33, 38}}},
+		{"basic overdue", false, nil, card(Review, 3, 40), [3][4]uint64{{1, 21, 32, 58}, {1, 23, 35, 62}, {1, 21, 33, 60}}},
+		{"long-term new", true, nil, Card{}, [3][4]uint64{{1, 2, 3, 10}, {1, 2, 3, 9}, {1, 2, 3, 9}}},
+		{"long-term review", true, nil, card(Review, 60, 70), [3][4]uint64{{3, 124, 167, 262}, {2, 118, 159, 250}, {3, 127, 170, 267}}},
+		{"long-term early review", true, nil, card(Review, 30, 2), [3][4]uint64{{2, 35, 37, 42}, {2, 34, 36, 41}, {2, 31, 33, 38}}},
+		{"long-term overdue", true, nil, card(Review, 3, 40), [3][4]uint64{{1, 21, 32, 58}, {1, 23, 35, 62}, {1, 21, 33, 60}}},
+		{"long-term learning", true, nil, card(Learning, 20, 21), [3][4]uint64{{2, 43, 60, 95}, {2, 43, 60, 94}, {2, 45, 62, 97}}},
+		// The interval must be longer than the days that already passed.
+		{"basic floor for Again", false, nil, card(Review, 60, 2), [3][4]uint64{{3, 62, 64, 68}, {3, 58, 60, 64}, {4, 64, 66, 70}}},
+		{"basic floor for Hard", false, nil, card(Review, 3, 14), [3][4]uint64{{1, 16, 23, 39}, {1, 17, 25, 42}, {1, 16, 23, 40}}},
+		{"basic floor for Good", false, nil, card(Review, 2, 19), [3][4]uint64{{1, 11, 20, 34}, {1, 15, 24, 40}, {1, 11, 20, 33}}},
+		{"basic floor for Easy", false, nil, card(Review, 2, 48), [3][4]uint64{{1, 14, 24, 49}, {1, 19, 29, 53}, {1, 14, 24, 49}}},
+		{"long-term floor for Again", true, nil, card(Review, 60, 2), [3][4]uint64{{3, 62, 64, 68}, {3, 58, 60, 64}, {4, 64, 66, 70}}},
+		{"long-term floor for Hard", true, nil, card(Review, 3, 14), [3][4]uint64{{1, 16, 23, 39}, {1, 17, 25, 42}, {1, 16, 23, 40}}},
+		{"long-term floor for Good", true, nil, card(Review, 2, 19), [3][4]uint64{{1, 11, 20, 34}, {1, 15, 24, 40}, {1, 11, 20, 33}}},
+		{"long-term floor for Easy", true, nil, card(Review, 2, 48), [3][4]uint64{{1, 14, 24, 49}, {1, 19, 29, 53}, {1, 14, 24, 49}}},
+		{"basic learning floor", false, nil, card(Learning, 2, 19), [3][4]uint64{{1, 11, 20, 34}, {1, 15, 24, 40}, {1, 11, 20, 33}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := DefaultParam()
+			p.EnableFuzz = true
+			p.EnableShortTerm = !tc.longTerm
+			p.LearningSteps, p.RelearningSteps = tc.steps, tc.steps
+			f := NewFSRS(p)
+			for minute, want := range tc.want {
+				now := start.Add(time.Duration(minute) * time.Minute)
+				preview, err := f.Repeat(tc.card, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, days := range want {
+					rating := Rating(i + 1)
+					next := preview[rating].Card
+					if next.ScheduledDays != days {
+						t.Errorf("minute %d, %v: %d days, want %d", minute, rating, next.ScheduledDays, days)
+					}
+					if due := now.AddDate(0, 0, int(days)); days > 0 && !next.Due.Equal(due) {
+						t.Errorf("minute %d, %v: due %v, want %v", minute, rating, next.Due, due)
+					}
+				}
 			}
 		})
 	}
