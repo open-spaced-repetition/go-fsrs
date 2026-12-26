@@ -178,6 +178,16 @@ func TestWorkloadDeck(t *testing.T) {
 	if got := estimate(); got != 0 {
 		t.Errorf("no reviews and no new cards: got %v, want 0", got)
 	}
+	// As in Simulate, days are whole: a card due at 5.7 is reviewed on day 5.
+	fractional := review
+	fractional.LastDate, fractional.Due = -4.3, 5.7
+	if got := estimate(fractional); got != one {
+		t.Errorf("fractional days: got %v, want %v as for whole ones", got, one)
+	}
+	simulated := mustSummarize(t, *e.config, *e.params, 1, []Card{fractional})
+	if want := mustSummarize(t, *e.config, *e.params, 1, []Card{review}); simulated.Cost != want.Cost {
+		t.Errorf("the simulator disagrees: %v and %v", simulated.Cost, want.Cost)
+	}
 	later := review
 	later.Due = float64(config.LearnSpan)
 	if got := estimate(later); got != 0 {
