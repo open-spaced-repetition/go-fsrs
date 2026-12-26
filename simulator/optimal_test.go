@@ -79,15 +79,22 @@ func TestMinimizeErrors(t *testing.T) {
 	}
 }
 
-// fsrs-rs at e289a7a gives 0.70 for the default configuration and 0.939 when
-// forgetting is expensive. The random generators differ, so the second one, at
-// the bottom of a wide valley, only has to be close.
+// fsrs-rs at e289a7a gives 0.70 for the default configuration and for its own
+// test, and 0.939 when forgetting is expensive. The random generators differ, so
+// the latter, at the bottom of a wide valley, only has to be close.
 func TestOptimalRetentionMatchesFSRSRS(t *testing.T) {
 	expensive := DefaultConfig()
 	expensive.DeckSize = 1000
 	expensive.LearnLimit = 10
 	expensive.MaxCostPerDay = math.Inf(1)
 	expensive.StateRatingCosts[reviewCosts][0] = 600
+
+	// The scenario of test_optimal_retention in fsrs-rs.
+	long := DefaultConfig()
+	long.DeckSize = 10000
+	long.LearnSpan = 1000
+	long.LearnLimit = 10
+	long.MaxCostPerDay = math.Inf(1)
 
 	for _, tc := range []struct {
 		name            string
@@ -96,6 +103,7 @@ func TestOptimalRetentionMatchesFSRSRS(t *testing.T) {
 	}{
 		{"default configuration", DefaultConfig(), 0.70, 0.01},
 		{"expensive lapses", expensive, 0.939, 0.03},
+		{"fsrs-rs test", long, 0.70, 0.01},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
