@@ -347,14 +347,17 @@ func TestConfigFromHistorySparse(t *testing.T) {
 	}
 }
 
-// There are enough answers for an unstable sort to reorder them, since the
-// standard one keeps the order of short slices.
+// Answers at two instants are interleaved, the later one first, so that sorting
+// has to move them. An unstable sort would then mix the ones at each instant; it
+// leaves short or already sorted slices alone.
 func TestConfigFromHistoryKeepsOrderOfSimultaneousAnswers(t *testing.T) {
-	const cycles = 20
+	const cycles = 20 // half at each instant
 	var history []ReviewRecord
-	for range cycles {
+	for range cycles / 2 {
 		for _, rating := range []fsrs.Rating{fsrs.Hard, fsrs.Again, fsrs.Good} {
-			history = append(history, answerAt("a", 0, fsrs.Learning, rating))
+			history = append(history,
+				answerAt("a", 1, fsrs.Learning, rating),
+				answerAt("a", 0, fsrs.Learning, rating))
 		}
 	}
 	got := mustConfigFromHistory(t, history, historyCutoff, false)
