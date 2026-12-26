@@ -42,35 +42,80 @@ func simulateSteps(
 	stepCount int,
 	draw func() float64,
 ) (fsrs.MemoryState, float64) {
-	rating := first
-	cost := 0.0
-	if first == noFirstRating {
-		rating = fsrs.Again
-	} else {
-		cost = costs[first-1]
+	s := steps{params, costs, transitions, stepCount}
+	path := s.start(memory, first)
+	for !s.done(&path) {
+		s.rate(&path, fsrs.Rating(weightedIndex(transitions[path.rating-1][:], draw())+1))
 	}
-	if !params.EnableShortTerm {
-		return memory, cost
-	}
+	return path.memory, path.cost
+}
 
-	remaining := stepCount
-	if rating >= fsrs.Good {
-		remaining--
+// steps holds the rules of the learning or relearning steps of a day.
+type steps struct {
+	params      *fsrs.Parameters
+	costs       *[4]float64
+	transitions *[3][4]float64
+	count       int
+}
+
+// stepPath is a card partway through its steps.
+type stepPath struct {
+	memory fsrs.MemoryState
+	rating fsrs.Rating
+	cost   float64
+	// remaining is how many steps are left, and completed how many of them
+	// were done since the last Again.
+	remaining, completed int
+	draws                int
+}
+
+func (s steps) start(memory fsrs.MemoryState, first fsrs.Rating) stepPath {
+	path := stepPath{memory: memory, rating: first, remaining: s.count}
+	if first == noFirstRating {
+		path.rating = fsrs.Again
+	} else {
+		path.cost = s.costs[first-1]
 	}
-	completed := 0
-	for range maxStepDraws {
-		if completed >= remaining || rating == fsrs.Easy {
-			break
-		}
-		rating = fsrs.Rating(weightedIndex(transitions[rating-1][:], draw()) + 1)
-		memory = params.NextState(&memory, params.RequestRetention, 0, rating).Memory
-		cost += costs[rating-1]
-		switch rating {
-		case fsrs.Again:
-			completed = 0
-		case fsrs.Good, fsrs.Easy:
-			completed++
+	if path.rating >= fsrs.Good {
+		path.remaining--
+	}
+	return path
+}
+
+func (s steps) done(path *stepPath) bool {
+	return !s.params.EnableShortTerm || path.completed >= path.remaining ||
+		path.rating == fsrs.Easy || path.draws == maxStepDraws
+}
+
+func (s steps) rate(path *stepPath, rating fsrs.Rating) {
+	path.memory = s.params.NextState(&path.memory, s.params.RequestRetention, 0, rating).Memory
+	path.cost += s.costs[rating-1]
+	path.rating = rating
+	path.draws++
+	switch rating {
+	case fsrs.Again:
+		path.completed = 0
+	case fsrs.Good, fsrs.Easy:
+		path.completed++
+	}
+}
+
+// walk calls end with the outcome of every possible sequence of ratings, the
+// ones simulateSteps samples from, and its probability.
+func (s steps) walk(memory fsrs.MemoryState, first fsrs.Rating, end func(memory fsrs.MemoryState, probability, cost float64)) {
+	s.walkFrom(s.start(memory, first), 1, end)
+}
+
+func (s steps) walkFrom(path stepPath, probability float64, end func(memory fsrs.MemoryState, probability, cost float64)) {
+	if s.done(&path) {
+		end(path.memory, probability, path.cost)
+		return
+	}
+	for i, p := range s.transitions[path.rating-1] {
+		if p > 0 {
+			next := path
+			s.rate(&next, fsrs.Rating(i+1))
+			s.walkFrom(next, probability*p, end)
 		}
 	}
-	return memory, cost
 }
