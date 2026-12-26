@@ -24,7 +24,7 @@ func TestMinimizeMatchesFSRSRS(t *testing.T) {
 		calls int
 	}{
 		{"parabola", func(x float64) float64 { return (x - 0.83) * (x - 0.83) }, 0.83, 6},
-		{"skewed", func(x float64) float64 { return 1/(1-x) + 40*max(0.9-x, 0) }, 0.84596340867389, 5},
+		{"skewed", func(x float64) float64 { return 1/(1-x) + float64(40*max(0.9-x, 0)) }, 0.84596340867389, 5},
 		{"rising", func(x float64) float64 { return x }, 0.7, 4},
 		{"falling", func(x float64) float64 { return -x }, 0.9367320872310303, 7},
 		{"flat", func(float64) float64 { return 1 }, 0.9367320872310303, 7},

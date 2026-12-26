@@ -62,6 +62,11 @@ func OptimalRetention(ctx context.Context, config Config, params fsrs.Parameters
 //
 // Like fsrs-rs, it starts from low instead of from inside the interval, so low
 // itself can be the result, while high never is.
+//
+// The conversions of products to float64 keep the compiler from fusing them with
+// an addition, as it does on ARM. When two of the three points are the same, the
+// terms of the parabola must cancel out exactly for the fit to be discarded.
+// Products by a power of two are exact, so they need no conversion.
 func minimize(f func(float64) (float64, error), low, high float64, maxIterations int) (float64, error) {
 	const goldenSection = 0.381966
 
@@ -77,7 +82,7 @@ func minimize(f func(float64) (float64, error), low, high float64, maxIterations
 	var step, previous float64
 
 	for range maxIterations {
-		tolerance := retentionTolerance*math.Abs(best) + 1e-10
+		tolerance := float64(retentionTolerance*math.Abs(best)) + 1e-10
 		middle := (low + high) / 2
 		if math.Abs(best-middle) < 2*tolerance-(high-low)/2 {
 			return best, nil
@@ -85,9 +90,9 @@ func minimize(f func(float64) (float64, error), low, high float64, maxIterations
 
 		golden := true
 		if math.Abs(previous) > tolerance {
-			r := (best - second) * (fBest - fThird)
-			q := (best - third) * (fBest - fSecond)
-			p := (best-third)*q - (best-second)*r
+			r := float64((best - second) * (fBest - fThird))
+			q := float64((best - third) * (fBest - fSecond))
+			p := float64((best-third)*q) - float64((best-second)*r)
 			q = 2 * (q - r)
 			if q > 0 {
 				p = -p
@@ -107,7 +112,7 @@ func minimize(f func(float64) (float64, error), low, high float64, maxIterations
 			if best >= middle {
 				previous = low - best
 			}
-			step = goldenSection * previous
+			step = float64(goldenSection * previous)
 		}
 		// Move by at least the tolerance, but keep the computed step, which
 		// decides whether the next fits are useful.
