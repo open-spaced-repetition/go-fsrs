@@ -15,6 +15,10 @@ type Scheduler struct {
 	now     time.Time
 	next    RecordLog
 
+	// fuzzFactor is the review's draw in [0, 1), or negative until an interval
+	// needs it. All ratings share the seed, so they share the draw.
+	fuzzFactor float64
+
 	impl implScheduler
 }
 
@@ -61,6 +65,20 @@ func (s *Scheduler) initSeed() {
 	s.parameters.seed = fmt.Sprintf("%d_%d_%f", t.UnixMilli(), reps, mul)
 }
 
+// fuzzedInterval returns the interval for a stability, with fuzz when enabled.
+// It gives the same result as [Parameters.ApplyFuzz], but seeds the generator
+// at most once per review.
+func (s *Scheduler) fuzzedInterval(stability, elapsedDays float64) float64 {
+	interval := s.parameters.nextInterval(stability)
+	if !s.parameters.EnableFuzz || interval < minFuzzInterval {
+		return interval
+	}
+	if s.fuzzFactor < 0 {
+		s.fuzzFactor = Alea(s.parameters.seed).Double()
+	}
+	return applyFuzz(interval, elapsedDays, s.parameters.MaximumInterval, s.fuzzFactor)
+}
+
 func (s *Scheduler) buildLog(rating Rating) ReviewLog {
 	due := s.last.Due
 	if !s.last.LastReview.IsZero() {
@@ -87,6 +105,7 @@ func (p *Parameters) newScheduler(card Card, now time.Time, newImpl func(s *Sche
 		last:       card,
 		current:    card,
 		now:        now,
+		fuzzFactor: -1,
 	}
 
 	s.current.LastReview = s.now

@@ -65,15 +65,12 @@ func stabilityToInterval(s, decay, factor, retention float64) float64 {
 	return s / factor * (math.Pow(retention, 1/decay) - 1)
 }
 
-func (p *Parameters) nextInterval(s, elapsedDays float64) float64 {
+// nextInterval returns the interval in whole days, before any fuzz.
+func (p *Parameters) nextInterval(s float64) float64 {
 	decay, factor := p.decayAndFactor()
 	s = constrainStability(s)
 	newInterval := stabilityToInterval(s, decay, factor, p.RequestRetention)
-	interval := max(min(math.Round(newInterval), p.MaximumInterval), 1)
-	if !p.EnableFuzz || interval < 2.5 {
-		return interval
-	}
-	return applyFuzz(interval, elapsedDays, p.MaximumInterval, p.seed)
+	return max(min(math.Round(newInterval), p.MaximumInterval), 1)
 }
 
 func (p *Parameters) nextIntervalRaw(s float64) float64 {

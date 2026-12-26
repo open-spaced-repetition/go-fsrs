@@ -32,7 +32,7 @@ func (bs basicScheduler) applyStep(next *Card, delayMinutes float64, toState Sta
 }
 
 func (bs basicScheduler) graduateToReview(next *Card, stability, elapsedDays float64) {
-	interval := bs.parameters.nextInterval(stability, elapsedDays)
+	interval := bs.fuzzedInterval(stability, elapsedDays)
 	next.ScheduledDays = uint64(interval)
 	next.Due = bs.now.Add(daysToDuration(interval, bs.parameters.MaximumInterval))
 	next.State = Review
@@ -192,12 +192,12 @@ func (bs basicScheduler) reviewState(grade Rating) SchedulingInfo {
 		bs.graduateToReview(&nextAgain, nextAgain.Stability, elapsedDays)
 	}
 
-	hardInterval := bs.parameters.nextInterval(nextHard.Stability, elapsedDays)
-	goodInterval := bs.parameters.nextInterval(nextGood.Stability, elapsedDays)
+	hardInterval := bs.fuzzedInterval(nextHard.Stability, elapsedDays)
+	goodInterval := bs.fuzzedInterval(nextGood.Stability, elapsedDays)
 	hardInterval = min(hardInterval, goodInterval)
 	goodInterval = max(goodInterval, hardInterval+1)
 	easyInterval := max(
-		bs.parameters.nextInterval(nextEasy.Stability, elapsedDays),
+		bs.fuzzedInterval(nextEasy.Stability, elapsedDays),
 		goodInterval+1,
 	)
 

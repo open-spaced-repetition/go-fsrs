@@ -86,10 +86,10 @@ func (lts longTermScheduler) reviewState(grade Rating) SchedulingInfo {
 }
 
 func (lts longTermScheduler) nextInterval(nextAgain, nextHard, nextGood, nextEasy *Card, elapsedDays float64) {
-	againInterval := lts.parameters.nextInterval(nextAgain.Stability, elapsedDays)
-	hardInterval := lts.parameters.nextInterval(nextHard.Stability, elapsedDays)
-	goodInterval := lts.parameters.nextInterval(nextGood.Stability, elapsedDays)
-	easyInterval := lts.parameters.nextInterval(nextEasy.Stability, elapsedDays)
+	againInterval := lts.fuzzedInterval(nextAgain.Stability, elapsedDays)
+	hardInterval := lts.fuzzedInterval(nextHard.Stability, elapsedDays)
+	goodInterval := lts.fuzzedInterval(nextGood.Stability, elapsedDays)
+	easyInterval := lts.fuzzedInterval(nextEasy.Stability, elapsedDays)
 
 	againInterval = min(againInterval, hardInterval)
 	hardInterval = max(hardInterval, againInterval+1)

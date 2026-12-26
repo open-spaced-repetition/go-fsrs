@@ -3,6 +3,7 @@ package fsrs
 import (
 	"math"
 	"testing"
+	"time"
 )
 
 func TestApplyFuzz(t *testing.T) {
@@ -164,4 +165,71 @@ func TestFuzzRanges(t *testing.T) {
 			t.Error("mutating returned slice should not affect internal state")
 		}
 	})
+}
+
+// The schedulers draw the fuzz factor once per review, which must give the
+// same intervals as ApplyFuzz, where every call seeds its own generator.
+func TestSchedulerFuzzMatchesApplyFuzz(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, newScheduler := range map[string]func(*Parameters, Card, time.Time) *Scheduler{
+		"basic":     (*Parameters).NewBasicScheduler,
+		"long term": (*Parameters).NewLongTermScheduler,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := DefaultParam()
+			p.EnableFuzz = true
+			fuzzed := 0
+			for i := range 500 {
+				now := start.Add(time.Duration(i) * time.Hour)
+				card := Card{
+					State:      Review,
+					Stability:  0.5 + float64(i),
+					Difficulty: 1 + float64(i%10),
+					Reps:       uint64(i),
+					LastReview: now.AddDate(0, 0, -(i % 40)),
+				}
+				s := newScheduler(&p, card, now)
+				elapsed := s.elapsedDays()
+				// Later calls reuse the draw, so check several intervals.
+				for _, stability := range []float64{1, 3, 12, 0.5 + float64(i), 400} {
+					interval := p.nextInterval(stability)
+					want := s.parameters.ApplyFuzz(interval, elapsed, true)
+					if got := s.fuzzedInterval(stability, elapsed); got != want {
+						t.Fatalf("card %d, stability %v: got %v, want %v", i, stability, got, want)
+					}
+					if want != interval {
+						fuzzed++
+					}
+				}
+			}
+			if fuzzed == 0 {
+				t.Error("no interval was fuzzed")
+			}
+		})
+	}
+}
+
+func TestSchedulerDrawsFuzzOnlyWhenNeeded(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	card := Card{State: Review, Stability: 100, Difficulty: 5, Reps: 5, LastReview: now.AddDate(0, 0, -90)}
+	for _, tc := range []struct {
+		name      string
+		fuzz      bool
+		stability float64
+		drawn     bool
+	}{
+		{"disabled", false, 100, false},
+		{"short interval", true, 1, false},
+		{"long interval", true, 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := DefaultParam()
+			p.EnableFuzz = tc.fuzz
+			s := p.NewBasicScheduler(card, now)
+			s.fuzzedInterval(tc.stability, 90)
+			if drawn := s.fuzzFactor >= 0; drawn != tc.drawn {
+				t.Errorf("fuzz factor drawn = %v, want %v", drawn, tc.drawn)
+			}
+		})
+	}
 }
