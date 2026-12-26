@@ -291,7 +291,8 @@ func TestConfigFromHistoryWithoutDurations(t *testing.T) {
 }
 
 // A single Good answer leaves most estimates without data. As in fsrs-rs, those
-// count every outcome once before blending, and costs stay at their defaults.
+// count every outcome once before blending. Costs without data are 0, or the
+// defaults when smoothing, which blends only the cost that was timed.
 func TestConfigFromHistorySparse(t *testing.T) {
 	defaults := DefaultConfig()
 	good := []float64{0, 0, 1, 0}
@@ -346,17 +347,30 @@ func TestConfigFromHistorySparse(t *testing.T) {
 	}
 }
 
+// There are enough answers for an unstable sort to reorder them, since the
+// standard one keeps the order of short slices.
 func TestConfigFromHistoryKeepsOrderOfSimultaneousAnswers(t *testing.T) {
-	history := []ReviewRecord{
-		answerAt("a", 0, fsrs.New, fsrs.Hard),
-		answerAt("a", 0, fsrs.Learning, fsrs.Again),
+	const cycles = 20
+	var history []ReviewRecord
+	for range cycles {
+		for _, rating := range []fsrs.Rating{fsrs.Hard, fsrs.Again, fsrs.Good} {
+			history = append(history, answerAt("a", 0, fsrs.Learning, rating))
+		}
 	}
 	got := mustConfigFromHistory(t, history, historyCutoff, false)
 	if want := [4]float64{0, 1, 0, 0}; got.FirstRatingProb != want {
 		t.Errorf("FirstRatingProb = %v, want %v", got.FirstRatingProb, want)
 	}
-	if want := [4]float64{0.4, 0.2, 0.2, 0.2}; got.LearningStepTransitions[1] != want {
-		t.Errorf("transitions after Hard = %v, want %v", got.LearningStepTransitions[1], want)
+	// Each rating is always followed by the next one of the cycle, on top of
+	// the initial count of 1. The last Good has no answer after it.
+	const seen, last = cycles + 4.0, cycles + 3.0
+	want := [3][4]float64{
+		{1 / seen, 1 / seen, (cycles + 1) / seen, 1 / seen},
+		{(cycles + 1) / seen, 1 / seen, 1 / seen, 1 / seen},
+		{1 / last, cycles / last, 1 / last, 1 / last},
+	}
+	if got.LearningStepTransitions != want {
+		t.Errorf("LearningStepTransitions = %v, want %v", got.LearningStepTransitions, want)
 	}
 }
 
