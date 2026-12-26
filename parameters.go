@@ -164,8 +164,11 @@ func clipParameters(p *Parameters) {
 // the elapsed days since the last review and the card's stability.
 func (p *Parameters) ForgettingCurve(elapsedDays float64, stability float64) float64 {
 	decay, factor := p.decayAndFactor()
-	stability = constrainStability(stability)
-	return math.Pow(1+factor*elapsedDays/stability, decay)
+	return forgettingCurve(elapsedDays, stability, decay, factor)
+}
+
+func forgettingCurve(elapsedDays, stability, decay, factor float64) float64 {
+	return math.Pow(1+factor*elapsedDays/constrainStability(stability), decay)
 }
 
 // NextState computes the resulting memory state and interval for a single rating.
@@ -202,7 +205,7 @@ func (p *Parameters) nextStateInner(current *MemoryState, desiredRetention, elap
 		if elapsed == 0 && p.EnableShortTerm {
 			newS = p.shortTermStability(current.Stability, grade)
 		} else {
-			retrievability := p.ForgettingCurve(elapsed, current.Stability)
+			retrievability := forgettingCurve(elapsed, current.Stability, decay, factor)
 			if grade == Again {
 				newS = p.nextForgetStability(current.Difficulty, current.Stability, retrievability)
 			} else {

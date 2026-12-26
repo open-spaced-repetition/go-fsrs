@@ -11,6 +11,7 @@ package simulator
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -55,7 +56,9 @@ func Simulate(config Config, params fsrs.Parameters, seed uint64, existing []Car
 		return Result{}, err
 	}
 	s.result.MemorizedCountPerDay = make([]float64, config.LearnSpan)
-	s.run()
+	if err := s.run(context.Background()); err != nil {
+		return Result{}, err
+	}
 	return s.result, nil
 }
 
@@ -63,11 +66,18 @@ func Simulate(config Config, params fsrs.Parameters, seed uint64, existing []Car
 // totals, which are equal to the ones of the full result. It is faster because
 // it estimates the memorized cards only on the last day.
 func SimulateSummary(config Config, params fsrs.Parameters, seed uint64, existing []Card) (SummaryResult, error) {
+	return summarize(context.Background(), config, params, seed, existing)
+}
+
+// summarize is SimulateSummary with cancellation.
+func summarize(ctx context.Context, config Config, params fsrs.Parameters, seed uint64, existing []Card) (SummaryResult, error) {
 	s, err := prepare(&config, params, seed, existing)
 	if err != nil {
 		return SummaryResult{}, err
 	}
-	s.run()
+	if err := s.run(ctx); err != nil {
+		return SummaryResult{}, err
+	}
 
 	summary := SummaryResult{Cards: s.result.Cards}
 	for day := range config.LearnSpan {
@@ -105,6 +115,8 @@ func prepare(config *Config, params fsrs.Parameters, seed uint64, existing []Car
 // simulation holds the state of a run in progress.
 type simulation struct {
 	config *Config
+	// params comes from fsrs.NewFSRSWithError or fsrs.DefaultParam, so its
+	// Decay and Factor match its weights.
 	params *fsrs.Parameters
 	draw   func() float64
 
@@ -156,9 +168,13 @@ func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64,
 	return s
 }
 
-// run simulates every day and then dates the cards that are still new.
-func (s *simulation) run() {
+// run simulates every day and then dates the cards that are still new. It stops
+// between days when ctx is cancelled and returns the context's error.
+func (s *simulation) run(ctx context.Context) error {
 	for day := range s.config.LearnSpan {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.runDay(day)
 	}
 	// As in fsrs-rs, new cards are planned at LearnLimit per day, and the ones
@@ -175,6 +191,7 @@ func (s *simulation) run() {
 		s.result.Cards[s.nextNew].Due = float64(due)
 		position++
 	}
+	return nil
 }
 
 // findNew moves nextNew to the next new card and reports whether there is one.
@@ -236,10 +253,16 @@ func (s *simulation) memorized(day int) float64 {
 	total := 0.0
 	for i := range s.result.Cards {
 		if card := &s.result.Cards[i]; card.State != fsrs.New {
-			total += s.params.ForgettingCurve(elapsedDays(card, day), card.Stability)
+			total += s.recall(elapsedDays(card, day), card.Stability)
 		}
 	}
 	return total
+}
+
+// recall is Parameters.ForgettingCurve without recomputing the decay factor on
+// every call. Card stabilities are already within the bounds it enforces.
+func (s *simulation) recall(elapsed, stability float64) float64 {
+	return math.Pow(1+s.params.Factor*elapsed/stability, s.params.Decay)
 }
 
 // elapsedDays counts the days since the last review as whole calendar days,
@@ -296,7 +319,7 @@ func (s *simulation) learn(card *Card, day int) {
 // review rates a card that is due, with its relearning steps when forgotten.
 func (s *simulation) review(card *Card, day int) {
 	elapsed := elapsedDays(card, day)
-	recalled := s.draw() < s.params.ForgettingCurve(elapsed, card.Stability)
+	recalled := s.draw() < s.recall(elapsed, card.Stability)
 	rating := fsrs.Again
 	if recalled {
 		rating = fsrs.Rating(weightedIndex(s.config.ReviewRatingProb[:], s.draw())) + fsrs.Hard
