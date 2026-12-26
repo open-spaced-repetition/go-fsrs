@@ -62,22 +62,7 @@ func ExpectedWorkloadWithExistingCards(config Config, params fsrs.Parameters, ex
 	if err != nil || config.LearnSpan == 0 {
 		return 0, err
 	}
-	e := newWorkloadEstimator(&config, scheduler)
-
-	total := 0.0
-	newCards := config.DeckSize
-	for i := range existing {
-		if card := &existing[i]; card.State != fsrs.New {
-			newCards--
-			total += e.existingCard(card)
-		}
-	}
-	for day := 0; day < config.LearnSpan && newCards > 0 && config.LearnLimit > 0; day++ {
-		introduced := min(newCards, config.LearnLimit)
-		total += float64(introduced) * e.newCard(day)
-		newCards -= introduced
-	}
-	return total, nil
+	return newWorkloadEstimator(&config, scheduler).deck(existing), nil
 }
 
 // workloadEstimator holds the expected cost of every memory state on every day.
@@ -278,6 +263,25 @@ func (e *workloadEstimator) relearn(memory fsrs.MemoryState) ([]weightedReview, 
 		outcomes[i].probability += float32(probability)
 	})
 	return outcomes, total
+}
+
+// deck returns the expected cost of the existing cards and of the new ones that
+// complete the deck.
+func (e *workloadEstimator) deck(existing []Card) float64 {
+	total := 0.0
+	newCards := e.config.DeckSize
+	for i := range existing {
+		if card := &existing[i]; card.State != fsrs.New {
+			newCards--
+			total += e.existingCard(card)
+		}
+	}
+	for day := 0; day < e.config.LearnSpan && newCards > 0 && e.config.LearnLimit > 0; day++ {
+		introduced := min(newCards, e.config.LearnLimit)
+		total += float64(introduced) * e.newCard(day)
+		newCards -= introduced
+	}
+	return total
 }
 
 // newCard returns the expected cost of a card introduced on a day.

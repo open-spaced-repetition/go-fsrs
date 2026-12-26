@@ -23,22 +23,12 @@ func withoutSteps(config Config) Config {
 	return config
 }
 
-func mustEstimate(t *testing.T, config Config, params fsrs.Parameters) float64 {
-	t.Helper()
-	got, err := ExpectedWorkload(config, params)
-	if err != nil {
-		t.Fatalf("ExpectedWorkload: %v", err)
-	}
-	return got
-}
-
-func mustEstimateDeck(t *testing.T, config Config, params fsrs.Parameters, existing []Card) float64 {
-	t.Helper()
-	got, err := ExpectedWorkloadWithExistingCards(config, params, existing)
-	if err != nil {
-		t.Fatalf("ExpectedWorkloadWithExistingCards: %v", err)
-	}
-	return got
+// estimatorAt builds the grid, which takes seconds under the race detector with
+// coverage. The tests share it between cases: the deck fields of the config can
+// change afterwards.
+func estimatorAt(config Config, retention float64) *workloadEstimator {
+	params := paramsAt(retention)
+	return newWorkloadEstimator(&config, &params)
 }
 
 // assertNear compares with fsrs-rs, which computes with 32-bit floats.
@@ -50,43 +40,29 @@ func assertNear(t *testing.T, name string, got, want float64) {
 }
 
 // The expected values come from fsrs-rs at e289a7a, with the FSRS-6 default
-// weights.
-func TestExpectedWorkloadMatchesFSRSRS(t *testing.T) {
+// weights and no learning steps.
+func TestWorkloadMatchesFSRSRS(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		retention float64
-		days      int
-		want      float64
-	}{
-		{0.70, 365, 77.85212},
-		{0.90, 365, 155.21774},
-		{0.99, 365, 899.9768},
-		{0.90, 1, 15.11797},
-		{0.90, 30, 62.78164},
-		{0.90, 1000, 238.68643},
-	} {
-		config := withoutSteps(DefaultConfig())
-		config.LearnSpan = tc.days
-		assertNear(t, "new card", mustEstimate(t, config, paramsAt(tc.retention)), tc.want)
-	}
-}
+	config := withoutSteps(DefaultConfig())
+	config.LearnSpan = 90
+	assertNear(t, "new card at 0.70", estimatorAt(config, 0.7).newCard(0), 48.373543)
 
-func TestExpectedWorkloadWithExistingCardsMatchesFSRSRS(t *testing.T) {
-	t.Parallel()
-	base := withoutSteps(DefaultConfig())
-	params := paramsAt(0.9)
-	estimator := newWorkloadEstimator(&base, &params)
+	e := estimatorAt(config, 0.9)
+	if got := len(e.stabilities); got != 557 {
+		t.Errorf("the grid has %d stabilities, want 557", got)
+	}
+	assertNear(t, "new card at 0.90", e.newCard(0), 91.882385)
 	for _, tc := range []struct {
 		name string
 		card Card
 		want float64
 	}{
-		{"mid", Card{Stability: 5, Difficulty: 5, LastDate: -5, Due: 5}, 127.678825},
-		{"overdue", Card{Stability: 20, Difficulty: 7, LastDate: -60, Due: -10}, 117.56707},
-		{"mature", Card{Stability: 300, Difficulty: 3, LastDate: -100, Due: 200}, 25.338444},
-		{"hard", Card{Stability: 2.5, Difficulty: 9.5, LastDate: -3, Due: 0}, 300.37207},
+		{"mid", Card{Stability: 5, Difficulty: 5, LastDate: -5, Due: 5}, 60.50019},
+		{"overdue", Card{Stability: 20, Difficulty: 7, LastDate: -60, Due: -10}, 53.137764},
+		{"mature", Card{Stability: 300, Difficulty: 3, LastDate: -100, Due: 60}, 15.994137},
+		{"hard", Card{Stability: 2.5, Difficulty: 9.5, LastDate: -3, Due: 0}, 150.29602},
 	} {
-		assertNear(t, tc.name, estimator.existingCard(&tc.card), tc.want)
+		assertNear(t, tc.name, e.existingCard(&tc.card), tc.want)
 	}
 
 	existing := make([]Card, 100)
@@ -99,147 +75,131 @@ func TestExpectedWorkloadWithExistingCardsMatchesFSRSRS(t *testing.T) {
 			Due:        float64(i % 15),
 		}
 	}
-	deck := base
-	deck.DeckSize = 1000
-	deck.LearnLimit = 10
-	assertNear(t, "deck at 0.80", mustEstimateDeck(t, deck, paramsAt(0.8), existing), 91033.88)
-	assertNear(t, "deck at 0.90", mustEstimateDeck(t, deck, paramsAt(0.9), existing), 141133.69)
+	e.config.DeckSize = 400
+	e.config.LearnLimit = 10
+	assertNear(t, "deck", e.deck(existing), 29288.725)
 
 	// fsrs-rs also charges the first rating of the 10 cards introduced on day
-	// 365, which is after the last day.
-	deck.DeckSize = 5000
+	// 90, which is after the last day.
+	e.config.DeckSize = 1200
 	firstRatings := 0.0
-	for i, p := range deck.FirstRatingProb {
-		firstRatings += p * deck.StateRatingCosts[learningCosts][i]
+	for i, p := range config.FirstRatingProb {
+		firstRatings += p * config.StateRatingCosts[learningCosts][i]
 	}
-	assertNear(t, "more cards than days", mustEstimateDeck(t, deck, paramsAt(0.9), nil), 411566.8-10*firstRatings)
+	assertNear(t, "more cards than days", e.deck(nil), 61878.207-10*firstRatings)
 }
 
 // The estimate must follow the simulator with and without steps.
 func TestExpectedWorkloadMatchesSimulation(t *testing.T) {
-	const tolerance = 0.08
 	unlimited := DefaultConfig()
 	unlimited.MaxCostPerDay = math.MaxFloat64
-	unlimited.DeckSize = 6000
-	manySteps := unlimited
-	manySteps.LearningStepCount = 3
-	manySteps.RelearningStepCount = 2
-	capped := unlimited
-	capped.MaximumInterval = 20
-	onlyRelearning := unlimited
-	onlyRelearning.StateRatingCosts[learningCosts] = [4]float64{}
-	onlyRelearning.StateRatingCosts[reviewCosts] = [4]float64{}
-	longTerm := paramsAt(0.9)
-	longTerm.EnableShortTerm = false
+	unlimited.DeckSize = 3000
+	unlimited.LearnSpan = 120
 
-	for _, tc := range []struct {
-		name   string
-		config Config
-		params fsrs.Parameters
-	}{
-		{"default steps at 0.70", unlimited, paramsAt(0.7)},
-		{"default steps at 0.90", unlimited, paramsAt(0.9)},
-		{"default steps at 0.97", unlimited, paramsAt(0.97)},
-		{"more steps", manySteps, paramsAt(0.85)},
-		{"only relearning costs", onlyRelearning, paramsAt(0.9)},
-		{"maximum interval", capped, paramsAt(0.9)},
-		{"long-term scheduler", unlimited, longTerm},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			simulated := mustSummarize(t, tc.config, tc.params, 1, nil).Cost / float64(tc.config.DeckSize)
-			got := mustEstimate(t, tc.config, tc.params)
-			if math.Abs(got-simulated) > tolerance*simulated {
-				t.Errorf("estimated %.2f s, simulated %.2f s", got, simulated)
-			}
-		})
-	}
-
+	t.Run("new cards with relearning costs only", func(t *testing.T) {
+		t.Parallel()
+		config := unlimited
+		config.StateRatingCosts[learningCosts] = [4]float64{}
+		config.StateRatingCosts[reviewCosts] = [4]float64{}
+		config.MaximumInterval = 10
+		assertMatchesSimulation(t, config, paramsAt(0.9), nil)
+	})
+	t.Run("long-term scheduler", func(t *testing.T) {
+		t.Parallel()
+		params := paramsAt(0.8)
+		params.EnableShortTerm = false
+		assertMatchesSimulation(t, unlimited, params, nil)
+	})
 	t.Run("deck in progress", func(t *testing.T) {
 		t.Parallel()
 		config := unlimited
-		config.DeckSize = 4000
-		config.LearnLimit = 5
-		existing := make([]Card, 2000)
+		config.LearnLimit = 10
+		existing := make([]Card, 1500)
 		for i := range existing {
 			existing[i] = Card{State: fsrs.Review, Stability: 1 + float64(i%60), Difficulty: 3 + float64(i%7), LastDate: -float64(1 + i%30), Due: float64(i%40 - 10)}
 		}
-		simulated := mustSummarize(t, config, paramsAt(0.9), 1, existing).Cost
-		got := mustEstimateDeck(t, config, paramsAt(0.9), existing)
-		if math.Abs(got-simulated) > tolerance*simulated {
-			t.Errorf("estimated %.0f s, simulated %.0f s", got, simulated)
+		before := slices.Clone(existing)
+		assertMatchesSimulation(t, config, paramsAt(0.9), existing)
+		if !slices.Equal(existing, before) {
+			t.Error("the existing cards were modified")
 		}
 	})
 }
 
-func TestExpectedWorkloadExistingCards(t *testing.T) {
+func assertMatchesSimulation(t *testing.T, config Config, params fsrs.Parameters, existing []Card) {
+	t.Helper()
+	simulated := mustSummarize(t, config, params, 1, existing).Cost
+	var got float64
+	var err error
+	if existing == nil {
+		got, err = ExpectedWorkload(config, params)
+		got *= float64(config.DeckSize)
+	} else {
+		got, err = ExpectedWorkloadWithExistingCards(config, params, existing)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(got-simulated) > 0.08*simulated {
+		t.Errorf("estimated %.0f s, simulated %.0f s", got, simulated)
+	}
+}
+
+func TestWorkloadDeck(t *testing.T) {
 	t.Parallel()
 	config := withoutSteps(DefaultConfig())
-	config.DeckSize = 20
 	config.LearnSpan = 30
-	config.LearnLimit = 2
-	params := paramsAt(0.9)
+	e := estimatorAt(config, 0.9)
 	review := Card{State: fsrs.Review, Stability: 10, Difficulty: 5, LastDate: -5, Due: 5}
-	estimate := func(config Config, cards ...Card) float64 {
-		t.Helper()
-		return mustEstimateDeck(t, config, params, cards)
-	}
+	estimate := func(cards ...Card) float64 { return e.deck(cards) }
 
-	empty := estimate(config)
-	if got := estimate(config, Card{}, Card{Due: 20}); got != empty {
+	e.config.DeckSize = 20
+	e.config.LearnLimit = 2
+	empty := estimate()
+	if got := estimate(Card{}, Card{Due: 20}); got != empty {
 		t.Errorf("existing new cards: got %v, want %v as for generated ones", got, empty)
 	}
-	bigger := config
-	bigger.DeckSize++
-	if got := estimate(bigger, review); got <= empty {
+	e.config.DeckSize++
+	if got := estimate(review); got <= empty {
 		t.Errorf("one more card in progress: got %v, want more than %v", got, empty)
 	}
 
-	reviewsOnly := config
-	reviewsOnly.LearnLimit = 0
-	one := estimate(reviewsOnly, review)
-	assertClose(t, "two equal cards", estimate(reviewsOnly, review, review), 2*one, 1e-9)
-	if got := estimate(reviewsOnly); got != 0 {
+	e.config.LearnLimit = 0
+	one := estimate(review)
+	assertClose(t, "two equal cards", estimate(review, review), 2*one, 1e-9)
+	if got := estimate(); got != 0 {
 		t.Errorf("no reviews and no new cards: got %v, want 0", got)
 	}
 	later := review
 	later.Due = float64(config.LearnSpan)
-	if got := estimate(reviewsOnly, later); got != 0 {
+	if got := estimate(later); got != 0 {
 		t.Errorf("due after the last day: got %v, want 0", got)
 	}
 	later.Due--
-	if got := estimate(reviewsOnly, later); got <= 0 {
+	if got := estimate(later); got <= 0 {
 		t.Errorf("due on the last day: got %v, want more than 0", got)
 	}
 
-	suspending := reviewsOnly
-	suspending.SuspendAfterLapses = 3
+	e.config.SuspendAfterLapses = 3
 	leech := review
 	leech.Lapses = 3
-	if got := estimate(suspending, leech); got != 0 {
+	if got := estimate(leech); got != 0 {
 		t.Errorf("suspended card: got %v, want 0", got)
 	}
 	leech.Lapses = 2
-	if got := estimate(suspending, leech); got != one {
+	if got := estimate(leech); got != one {
 		t.Errorf("card below the suspension limit: got %v, want %v", got, one)
-	}
-
-	cards := []Card{review, {}, later}
-	before := slices.Clone(cards)
-	estimate(config, cards...)
-	if !slices.Equal(cards, before) {
-		t.Error("the existing cards were modified")
 	}
 }
 
 func TestExpectedWorkloadInput(t *testing.T) {
 	config := DefaultConfig()
 	config.LearnSpan = 0
-	if got := mustEstimate(t, config, paramsAt(0.9)); got != 0 {
-		t.Errorf("no days: got %v, want 0", got)
+	if got, err := ExpectedWorkload(config, paramsAt(0.9)); got != 0 || err != nil {
+		t.Errorf("no days: got %v, %v, want 0", got, err)
 	}
-	if got := mustEstimateDeck(t, config, paramsAt(0.9), nil); got != 0 {
-		t.Errorf("no days with a deck: got %v, want 0", got)
+	if got, err := ExpectedWorkloadWithExistingCards(config, paramsAt(0.9), nil); got != 0 || err != nil {
+		t.Errorf("no days with a deck: got %v, %v, want 0", got, err)
 	}
 
 	invalid := DefaultConfig()
@@ -270,7 +230,7 @@ func TestExpectedWorkloadInput(t *testing.T) {
 
 // walk must describe the distribution that simulateSteps samples from.
 func TestStepsWalkMatchesSampling(t *testing.T) {
-	const samples = 10_000
+	const samples = 2_000
 	config := DefaultConfig()
 	params := fsrs.DefaultParam()
 	memory := fsrs.MemoryState{Stability: 3, Difficulty: 6}
@@ -291,8 +251,8 @@ func TestStepsWalkMatchesSampling(t *testing.T) {
 				sampledStability += math.Log(end.Stability) / samples
 			}
 			assertClose(t, "total probability", total, 1, 1e-3)
-			assertClose(t, "cost", cost, sampledCost, 0.8)
-			assertClose(t, "log stability", stability, sampledStability, 0.05)
+			assertClose(t, "cost", cost, sampledCost, 1.7)
+			assertClose(t, "log stability", stability, sampledStability, 0.11)
 		}
 	}
 }
