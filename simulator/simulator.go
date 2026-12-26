@@ -115,8 +115,6 @@ func prepare(config *Config, params fsrs.Parameters, seed uint64, existing []Car
 // simulation holds the state of a run in progress.
 type simulation struct {
 	config *Config
-	// params comes from fsrs.NewFSRSWithError or fsrs.DefaultParam, so its
-	// Decay and Factor match its weights.
 	params *fsrs.Parameters
 	draw   func() float64
 
@@ -253,16 +251,10 @@ func (s *simulation) memorized(day int) float64 {
 	total := 0.0
 	for i := range s.result.Cards {
 		if card := &s.result.Cards[i]; card.State != fsrs.New {
-			total += s.recall(elapsedDays(card, day), card.Stability)
+			total += s.params.ForgettingCurve(elapsedDays(card, day), card.Stability)
 		}
 	}
 	return total
-}
-
-// recall is Parameters.ForgettingCurve without recomputing the decay factor on
-// every call. Card stabilities are already within the bounds it enforces.
-func (s *simulation) recall(elapsed, stability float64) float64 {
-	return math.Pow(1+s.params.Factor*elapsed/stability, s.params.Decay)
 }
 
 // elapsedDays counts the days since the last review as whole calendar days,
@@ -319,7 +311,7 @@ func (s *simulation) learn(card *Card, day int) {
 // review rates a card that is due, with its relearning steps when forgotten.
 func (s *simulation) review(card *Card, day int) {
 	elapsed := elapsedDays(card, day)
-	recalled := s.draw() < s.recall(elapsed, card.Stability)
+	recalled := s.draw() < s.params.ForgettingCurve(elapsed, card.Stability)
 	rating := fsrs.Again
 	if recalled {
 		rating = fsrs.Rating(weightedIndex(s.config.ReviewRatingProb[:], s.draw())) + fsrs.Hard

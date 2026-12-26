@@ -3,7 +3,6 @@ package simulator
 import (
 	"context"
 	"errors"
-	"math"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -141,28 +140,6 @@ func TestSimulationStopsWhenCancelled(t *testing.T) {
 	}
 	if got := sum(s.result.LearnCountPerDay); got != days {
 		t.Errorf("studied %d days before stopping, want %d", got, days)
-	}
-}
-
-// The simulator keeps its own copy of the curve, which must match the scheduler
-// bit for bit.
-func TestRecallMatchesForgettingCurve(t *testing.T) {
-	for _, decay := range []float64{0.1, 0.1542, 0.5, 0.8} {
-		params := fsrs.DefaultParam()
-		params.W[20] = decay
-		cfg := DefaultConfig()
-		s, err := prepare(&cfg, params, 1, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, stability := range []float64{fsrs.SMin, 0.7, 51.3, fsrs.SMax} {
-			for _, elapsed := range []float64{0, 1, 30, 36500} {
-				got, want := s.recall(elapsed, stability), s.params.ForgettingCurve(elapsed, stability)
-				if math.Float64bits(got) != math.Float64bits(want) {
-					t.Errorf("decay %v: recall(%v, %v) = %v, want %v", decay, elapsed, stability, got, want)
-				}
-			}
-		}
 	}
 }
 
