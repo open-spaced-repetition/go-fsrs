@@ -1,6 +1,7 @@
 package fsrs
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -235,7 +236,8 @@ func TestSchedulerDrawsFuzzOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
-// The intervals were recorded when every rating still seeded its own generator.
+// The draw is fixed because Alea can give other values on platforms that fuse
+// multiplications and additions, such as arm64.
 func TestFuzzedSchedules(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	card := func(state State, stability float64, daysAgo int) Card {
@@ -246,56 +248,69 @@ func TestFuzzedSchedules(t *testing.T) {
 		longTerm bool
 		steps    []float64
 		card     Card
-		// want holds the days for Again, Hard, Good and Easy, on consecutive
-		// minutes, which only change the seed.
+		// want holds the days for Again, Hard, Good and Easy with the lowest
+		// draw, one in the middle and one of the highest.
 		want [3][4]uint64
 	}{
-		{"basic new", false, nil, Card{}, [3][4]uint64{{1, 1, 2, 10}, {1, 1, 2, 9}, {1, 1, 2, 9}}},
-		{"basic learning", false, nil, card(Learning, 20, 21), [3][4]uint64{{2, 43, 60, 95}, {2, 43, 60, 94}, {2, 45, 62, 97}}},
-		{"basic relearning", false, nil, card(Relearning, 40, 60), [3][4]uint64{{4, 98, 135, 218}, {4, 99, 137, 220}, {3, 95, 131, 212}}},
-		{"basic review", false, nil, card(Review, 60, 70), [3][4]uint64{{3, 124, 167, 262}, {2, 118, 159, 250}, {3, 127, 170, 267}}},
-		{"basic review with steps", false, []float64{10}, card(Review, 60, 70), [3][4]uint64{{0, 124, 167, 262}, {0, 118, 159, 250}, {0, 127, 170, 267}}},
-		{"basic early review", false, nil, card(Review, 30, 2), [3][4]uint64{{2, 35, 37, 42}, {2, 34, 36, 41}, {2, 31, 33, 38}}},
-		{"basic overdue", false, nil, card(Review, 3, 40), [3][4]uint64{{1, 21, 32, 58}, {1, 23, 35, 62}, {1, 21, 33, 60}}},
-		{"long-term new", true, nil, Card{}, [3][4]uint64{{1, 2, 3, 10}, {1, 2, 3, 9}, {1, 2, 3, 9}}},
-		{"long-term review", true, nil, card(Review, 60, 70), [3][4]uint64{{3, 124, 167, 262}, {2, 118, 159, 250}, {3, 127, 170, 267}}},
-		{"long-term early review", true, nil, card(Review, 30, 2), [3][4]uint64{{2, 35, 37, 42}, {2, 34, 36, 41}, {2, 31, 33, 38}}},
-		{"long-term overdue", true, nil, card(Review, 3, 40), [3][4]uint64{{1, 21, 32, 58}, {1, 23, 35, 62}, {1, 21, 33, 60}}},
-		{"long-term learning", true, nil, card(Learning, 20, 21), [3][4]uint64{{2, 43, 60, 95}, {2, 43, 60, 94}, {2, 45, 62, 97}}},
+		{"basic new", false, nil, Card{}, [3][4]uint64{{1, 1, 2, 6}, {1, 1, 2, 8}, {1, 1, 2, 10}}},
+		{"basic learning", false, nil, card(Learning, 20, 21), [3][4]uint64{{2, 40, 56, 89}, {2, 43, 60, 95}, {2, 48, 66, 103}}},
+		{"basic relearning", false, nil, card(Relearning, 40, 60), [3][4]uint64{{2, 88, 123, 200}, {3, 94, 130, 210}, {4, 102, 141, 226}}},
+		{"basic review", false, nil, card(Review, 60, 70), [3][4]uint64{{2, 118, 159, 250}, {3, 124, 167, 262}, {4, 134, 179, 280}}},
+		{"basic review with steps", false, []float64{10}, card(Review, 60, 70), [3][4]uint64{{0, 118, 159, 250}, {0, 124, 167, 262}, {0, 134, 179, 280}}},
+		{"basic early review", false, nil, card(Review, 30, 2), [3][4]uint64{{2, 29, 31, 36}, {2, 32, 34, 39}, {2, 37, 39, 44}}},
+		{"basic overdue", false, nil, card(Review, 3, 40), [3][4]uint64{{1, 18, 29, 54}, {1, 20, 32, 58}, {1, 24, 37, 64}}},
+		{"long-term new", true, nil, Card{}, [3][4]uint64{{1, 2, 3, 6}, {1, 2, 3, 8}, {1, 2, 3, 10}}},
+		{"long-term review", true, nil, card(Review, 60, 70), [3][4]uint64{{2, 118, 159, 250}, {3, 124, 167, 262}, {4, 134, 179, 280}}},
+		{"long-term early review", true, nil, card(Review, 30, 2), [3][4]uint64{{2, 29, 31, 36}, {2, 32, 34, 39}, {2, 37, 39, 44}}},
+		{"long-term overdue", true, nil, card(Review, 3, 40), [3][4]uint64{{1, 18, 29, 54}, {1, 20, 32, 58}, {1, 24, 37, 64}}},
+		{"long-term learning", true, nil, card(Learning, 20, 21), [3][4]uint64{{2, 40, 56, 89}, {2, 43, 60, 95}, {2, 48, 66, 103}}},
 		// The interval must be longer than the days that already passed.
-		{"basic floor for Again", false, nil, card(Review, 60, 2), [3][4]uint64{{3, 62, 64, 68}, {3, 58, 60, 64}, {4, 64, 66, 70}}},
-		{"basic floor for Hard", false, nil, card(Review, 3, 14), [3][4]uint64{{1, 16, 23, 39}, {1, 17, 25, 42}, {1, 16, 23, 40}}},
-		{"basic floor for Good", false, nil, card(Review, 2, 19), [3][4]uint64{{1, 11, 20, 34}, {1, 15, 24, 40}, {1, 11, 20, 33}}},
-		{"basic floor for Easy", false, nil, card(Review, 2, 48), [3][4]uint64{{1, 14, 24, 49}, {1, 19, 29, 53}, {1, 14, 24, 49}}},
-		{"long-term floor for Again", true, nil, card(Review, 60, 2), [3][4]uint64{{3, 62, 64, 68}, {3, 58, 60, 64}, {4, 64, 66, 70}}},
-		{"long-term floor for Hard", true, nil, card(Review, 3, 14), [3][4]uint64{{1, 16, 23, 39}, {1, 17, 25, 42}, {1, 16, 23, 40}}},
-		{"long-term floor for Good", true, nil, card(Review, 2, 19), [3][4]uint64{{1, 11, 20, 34}, {1, 15, 24, 40}, {1, 11, 20, 33}}},
-		{"long-term floor for Easy", true, nil, card(Review, 2, 48), [3][4]uint64{{1, 14, 24, 49}, {1, 19, 29, 53}, {1, 14, 24, 49}}},
-		{"basic learning floor", false, nil, card(Learning, 2, 19), [3][4]uint64{{1, 11, 20, 34}, {1, 15, 24, 40}, {1, 11, 20, 33}}},
+		{"basic floor for Again", false, nil, card(Review, 60, 2), [3][4]uint64{{3, 58, 60, 64}, {3, 62, 64, 68}, {4, 68, 70, 74}}},
+		{"basic floor for Hard", false, nil, card(Review, 3, 14), [3][4]uint64{{1, 15, 20, 36}, {1, 16, 22, 39}, {1, 17, 26, 44}}},
+		{"basic floor for Good", false, nil, card(Review, 2, 19), [3][4]uint64{{1, 11, 20, 33}, {1, 13, 22, 36}, {1, 15, 24, 41}}},
+		{"basic floor for Easy", false, nil, card(Review, 2, 48), [3][4]uint64{{1, 14, 24, 49}, {1, 16, 26, 51}, {1, 20, 30, 53}}},
+		{"long-term floor for Again", true, nil, card(Review, 60, 2), [3][4]uint64{{3, 58, 60, 64}, {3, 62, 64, 68}, {4, 68, 70, 74}}},
+		{"long-term floor for Hard", true, nil, card(Review, 3, 14), [3][4]uint64{{1, 15, 20, 36}, {1, 16, 22, 39}, {1, 17, 26, 44}}},
+		{"long-term floor for Good", true, nil, card(Review, 2, 19), [3][4]uint64{{1, 11, 20, 33}, {1, 13, 22, 36}, {1, 15, 24, 41}}},
+		{"long-term floor for Easy", true, nil, card(Review, 2, 48), [3][4]uint64{{1, 14, 24, 49}, {1, 16, 26, 51}, {1, 20, 30, 53}}},
+		{"basic learning floor", false, nil, card(Learning, 2, 19), [3][4]uint64{{1, 11, 20, 33}, {1, 13, 22, 36}, {1, 15, 24, 41}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := DefaultParam()
 			p.EnableFuzz = true
 			p.EnableShortTerm = !tc.longTerm
 			p.LearningSteps, p.RelearningSteps = tc.steps, tc.steps
-			f := NewFSRS(p)
-			for minute, want := range tc.want {
-				now := start.Add(time.Duration(minute) * time.Minute)
-				preview, err := f.Repeat(tc.card, now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for i, days := range want {
-					rating := Rating(i + 1)
+			for i, draw := range []float64{0, 0.4, 0.99} {
+				s := NewFSRS(p).scheduler(tc.card, start)
+				s.fuzzFactor = draw
+				preview := s.Preview()
+				for j, days := range tc.want[i] {
+					rating := Rating(j + 1)
 					next := preview[rating].Card
 					if next.ScheduledDays != days {
-						t.Errorf("minute %d, %v: %d days, want %d", minute, rating, next.ScheduledDays, days)
+						t.Errorf("draw %v, %v: %d days, want %d", draw, rating, next.ScheduledDays, days)
 					}
-					if due := now.AddDate(0, 0, int(days)); days > 0 && !next.Due.Equal(due) {
-						t.Errorf("minute %d, %v: due %v, want %v", minute, rating, next.Due, due)
+					if due := start.AddDate(0, 0, int(days)); days > 0 && !next.Due.Equal(due) {
+						t.Errorf("draw %v, %v: due %v, want %v", draw, rating, next.Due, due)
 					}
 				}
 			}
 		})
+	}
+}
+
+func TestFuzzSeed(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	card := Card{State: Review, Stability: 60, Difficulty: 5, Reps: 4, LastReview: now.AddDate(0, 0, -70)}
+	p := DefaultParam()
+	p.EnableFuzz = true
+	for _, shortTerm := range []bool{true, false} {
+		p.EnableShortTerm = shortTerm
+		s := NewFSRS(p).scheduler(card, now)
+		s.Review(Good)
+		seed := fmt.Sprintf("%d_5_300.000000", now.UnixMilli())
+		if want := Alea(seed).Double(); s.fuzzFactor != want {
+			t.Errorf("EnableShortTerm %v: draw %v, want %v from the seed %q", shortTerm, s.fuzzFactor, want, seed)
+		}
 	}
 }
