@@ -1,6 +1,7 @@
 package simulator
 
 import (
+	"context"
 	"errors"
 	"math"
 	"reflect"
@@ -43,7 +44,9 @@ func mustSimulate(t *testing.T, cfg Config, params fsrs.Parameters, seed uint64)
 func runScripted(cfg Config, params fsrs.Parameters, value float64, existing ...Card) Result {
 	s := newSimulation(&cfg, &params, func() float64 { return value }, existing)
 	s.result.MemorizedCountPerDay = make([]float64, cfg.LearnSpan)
-	s.run()
+	if err := s.run(context.Background()); err != nil {
+		panic(err)
+	}
 	return s.result
 }
 

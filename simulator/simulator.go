@@ -11,6 +11,7 @@ package simulator
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -55,7 +56,9 @@ func Simulate(config Config, params fsrs.Parameters, seed uint64, existing []Car
 		return Result{}, err
 	}
 	s.result.MemorizedCountPerDay = make([]float64, config.LearnSpan)
-	s.run()
+	if err := s.run(context.Background()); err != nil {
+		return Result{}, err
+	}
 	return s.result, nil
 }
 
@@ -63,11 +66,18 @@ func Simulate(config Config, params fsrs.Parameters, seed uint64, existing []Car
 // totals, which are equal to the ones of the full result. It is faster because
 // it estimates the memorized cards only on the last day.
 func SimulateSummary(config Config, params fsrs.Parameters, seed uint64, existing []Card) (SummaryResult, error) {
+	return summarize(context.Background(), config, params, seed, existing)
+}
+
+// summarize is SimulateSummary with cancellation.
+func summarize(ctx context.Context, config Config, params fsrs.Parameters, seed uint64, existing []Card) (SummaryResult, error) {
 	s, err := prepare(&config, params, seed, existing)
 	if err != nil {
 		return SummaryResult{}, err
 	}
-	s.run()
+	if err := s.run(ctx); err != nil {
+		return SummaryResult{}, err
+	}
 
 	summary := SummaryResult{Cards: s.result.Cards}
 	for day := range config.LearnSpan {
@@ -156,9 +166,13 @@ func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64,
 	return s
 }
 
-// run simulates every day and then dates the cards that are still new.
-func (s *simulation) run() {
+// run simulates every day and then dates the cards that are still new. It stops
+// between days when ctx is cancelled and returns the context's error.
+func (s *simulation) run(ctx context.Context) error {
 	for day := range s.config.LearnSpan {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.runDay(day)
 	}
 	// As in fsrs-rs, new cards are planned at LearnLimit per day, and the ones
@@ -175,6 +189,7 @@ func (s *simulation) run() {
 		s.result.Cards[s.nextNew].Due = float64(due)
 		position++
 	}
+	return nil
 }
 
 // findNew moves nextNew to the next new card and reports whether there is one.
