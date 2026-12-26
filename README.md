@@ -9,7 +9,7 @@ A Go library for building spaced-repetition systems with [FSRS](https://github.c
 |---|---|---|---|
 | `go-fsrs` | FSRS scheduler for review flows | ![FSRS](https://img.shields.io/badge/FSRS-v6-blue?style=flat-square) | ![version](https://img.shields.io/github/v/tag/open-spaced-repetition/go-fsrs?style=flat-square) |
 | `go-fsrs/optimizer` | Train FSRS parameters from review logs | ![FSRS](https://img.shields.io/badge/FSRS-v6-blue?style=flat-square) | ![status](https://img.shields.io/badge/status-in_development-orange?style=flat-square) |
-| `go-fsrs/simulator` | Simulate deck workload and optimal retention | ![FSRS](https://img.shields.io/badge/FSRS-v6-blue?style=flat-square) | ![status](https://img.shields.io/badge/status-planned-lightgrey?style=flat-square) |
+| `go-fsrs/simulator` | Simulate deck workload and optimal retention | ![FSRS](https://img.shields.io/badge/FSRS-v6-blue?style=flat-square) | ![version](https://img.shields.io/github/v/tag/open-spaced-repetition/go-fsrs?style=flat-square) |
 
 ## Install
 
@@ -120,6 +120,47 @@ FSRS v6 uses a 21-element weight vector (`Weights` = `[21]float64`). [`DefaultWe
 | `ConvertV5Weights` | `[19]float64` | FSRS v5 |
 | `ConvertV45Weights` | `[17]float64` | FSRS v4.5 |
 | `MigrateWeights` | `[]float64` | Auto-detect (17/19/21) |
+
+### Simulator
+
+The `simulator` package, added in v4.2, predicts the workload and the retention
+of a deck before a person studies it:
+
+```go
+config := simulator.DefaultConfig()
+config.DeckSize = 1000
+config.LearnLimit = 10 // new cards per day
+params := fsrs.DefaultParam()
+
+// A year of study with the default parameters.
+result, err := simulator.SimulateSummary(config, params, 42, nil)
+if err != nil {
+	panic(err)
+}
+fmt.Printf("study time: %.0f minutes per day\n", result.Cost/60/float64(config.LearnSpan))
+
+// The retention with the least study time per memorized card.
+retention, err := simulator.OptimalRetention(context.Background(), config, params, nil)
+if err != nil {
+	panic(err)
+}
+fmt.Printf("suggested retention: %.1f\n", retention)
+```
+
+| Function | Purpose |
+|---|---|
+| `Simulate` | Daily reviews, new cards, study time and memorized cards. |
+| `SimulateSummary` | The totals of the same run, faster. |
+| `OptimalRetention` | Suggests the retention with the least study time per memorized card. |
+| `ExpectedWorkload` | Estimates the study time of a new card without random sampling. |
+| `ExpectedWorkloadWithExistingCards` | The same estimate for a whole deck. |
+| `ConfigFromHistory` | Builds a `Config` from a person's review history. |
+
+All of them except `ExpectedWorkload` and `ConfigFromHistory` can start from cards
+already in progress. The suggested retention weighs only study time and is never
+applied on its own. See the
+[GoDoc](https://pkg.go.dev/github.com/open-spaced-repetition/go-fsrs/v4/simulator)
+for the limits of each one.
 
 ### Errors
 
