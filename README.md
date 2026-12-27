@@ -124,7 +124,7 @@ FSRS v6 uses a 21-element weight vector (`Weights` = `[21]float64`). [`DefaultWe
 ### Simulator
 
 The `simulator` package, added in v4.2, predicts the workload and the retention
-of a deck before a person studies it:
+of a deck over the coming days:
 
 ```go
 config := simulator.DefaultConfig()
