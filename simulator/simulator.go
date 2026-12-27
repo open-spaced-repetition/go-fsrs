@@ -8,6 +8,10 @@
 // cards, within the daily limits of Config. Cards that do not fit in a day wait
 // for the next one. SimulateSummary returns only the totals of the same run.
 //
+// ExpectedWorkload and ExpectedWorkloadWithExistingCards estimate the study time
+// directly, without random sampling. They ignore the daily limits, except that a
+// deck still introduces new cards at Config.LearnLimit per day.
+//
 // ConfigFromHistory estimates a Config from a person's review history, in place
 // of the averages in DefaultConfig.
 package simulator
@@ -96,6 +100,17 @@ func summarize(ctx context.Context, config Config, params fsrs.Parameters, seed 
 
 // prepare validates the input of a run and sets it up.
 func prepare(config *Config, params fsrs.Parameters, seed uint64, existing []Card) (*simulation, error) {
+	scheduler, err := validateInput(config, params, existing)
+	if err != nil {
+		return nil, err
+	}
+	draw := rand.New(rand.NewPCG(seed, 0)).Float64
+	return newSimulation(config, scheduler, draw, existing), nil
+}
+
+// validateInput checks the input of a run and returns the parameters with their
+// weights clipped.
+func validateInput(config *Config, params fsrs.Parameters, existing []Card) (*fsrs.Parameters, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -111,8 +126,31 @@ func prepare(config *Config, params fsrs.Parameters, seed uint64, existing []Car
 			return nil, err
 		}
 	}
-	draw := rand.New(rand.NewPCG(seed, 0)).Float64
-	return newSimulation(config, &scheduler.Parameters, draw, existing), nil
+	return &scheduler.Parameters, nil
+}
+
+// intervalRule converts a stability to a scheduled interval.
+type intervalRule struct {
+	// perStability is the interval that reaches the requested retention for a
+	// stability of one day. FSRS intervals are proportional to stability.
+	perStability float64
+	// maximum is the interval cap, in whole days.
+	maximum float64
+}
+
+func newIntervalRule(config *Config, params *fsrs.Parameters) intervalRule {
+	// NextState is the only public source of the interval formula. Any rating
+	// gives the same ratio.
+	reference := params.NextState(nil, params.RequestRetention, 0, fsrs.Good)
+	return intervalRule{
+		perStability: reference.Interval / reference.Memory.Stability,
+		maximum:      max(math.Floor(min(config.MaximumInterval, params.MaximumInterval)), 1),
+	}
+}
+
+// days returns the interval in whole days, at least one.
+func (r intervalRule) days(stability float64) float64 {
+	return max(min(math.Round(stability*r.perStability), r.maximum), 1)
 }
 
 // simulation holds the state of a run in progress.
@@ -121,11 +159,7 @@ type simulation struct {
 	params *fsrs.Parameters
 	draw   func() float64
 
-	// intervalPerStability converts a stability to the interval that reaches
-	// the requested retention. FSRS intervals are proportional to stability.
-	intervalPerStability float64
-	// maxInterval is the interval cap, in whole days.
-	maxInterval float64
+	intervals intervalRule
 
 	// dueByDay holds the indexes into result.Cards of the reviews due on each
 	// day. Suspended cards and cards due after the last day are left out.
@@ -140,16 +174,12 @@ type simulation struct {
 
 func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64, existing []Card) *simulation {
 	days := config.LearnSpan
-	// NextState is the only public source of the interval formula. Any rating
-	// gives the same ratio.
-	reference := params.NextState(nil, params.RequestRetention, 0, fsrs.Good)
 	s := &simulation{
-		config:               config,
-		params:               params,
-		draw:                 draw,
-		intervalPerStability: reference.Interval / reference.Memory.Stability,
-		maxInterval:          max(math.Floor(min(config.MaximumInterval, params.MaximumInterval)), 1),
-		dueByDay:             make([][]int, days),
+		config:    config,
+		params:    params,
+		draw:      draw,
+		intervals: newIntervalRule(config, params),
+		dueByDay:  make([][]int, days),
 		result: Result{
 			ReviewCountPerDay:     make([]uint64, days),
 			LearnCountPerDay:      make([]uint64, days),
@@ -208,7 +238,7 @@ func (s *simulation) findNew() bool {
 // it is overdue, if the run reaches that day and the card is not suspended.
 func (s *simulation) enqueue(index int) {
 	card := &s.result.Cards[index]
-	if limit := s.config.SuspendAfterLapses; limit > 0 && card.Lapses >= uint64(limit) {
+	if s.config.suspends(card) {
 		return
 	}
 	if due := max(card.Due, 0); due < float64(len(s.dueByDay)) {
@@ -345,12 +375,11 @@ func (s *simulation) review(card *Card, day int) {
 // schedule stores the memory state a card ends the day with and sets its next
 // due day.
 func (s *simulation) schedule(card *Card, memory fsrs.MemoryState, day int) {
-	interval := math.Round(memory.Stability * s.intervalPerStability)
 	card.State = fsrs.Review
 	card.Stability = memory.Stability
 	card.Difficulty = memory.Difficulty
 	card.LastDate = float64(day)
-	card.Interval = max(min(interval, s.maxInterval), 1)
+	card.Interval = s.intervals.days(memory.Stability)
 	card.Due = card.ScheduledDue()
 	card.Reps++
 }

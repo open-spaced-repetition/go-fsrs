@@ -110,6 +110,11 @@ func DefaultConfig() Config {
 	}
 }
 
+// suspends reports whether a card has reached the lapses that suspend it.
+func (c *Config) suspends(card *Card) bool {
+	return c.SuspendAfterLapses > 0 && card.Lapses >= uint64(c.SuspendAfterLapses)
+}
+
 const probabilitySumTolerance = 1e-3
 
 // Validate checks that the config is within valid ranges: a positive
