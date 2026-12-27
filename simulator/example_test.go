@@ -14,7 +14,7 @@ func Example() {
 	config.LearnLimit = 10 // new cards per day
 	params := fsrs.DefaultParam()
 
-	// A year of study with the default parameters.
+	// A year of study with the default FSRS parameters.
 	result, err := simulator.SimulateSummary(config, params, 42, nil)
 	if err != nil {
 		panic(err)

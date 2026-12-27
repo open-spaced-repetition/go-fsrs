@@ -105,7 +105,7 @@ zero and the nil step slices make every rating graduate. Always start from
 
 `NewFSRS` clips weights to fixed ranges and, if validation still fails,
 silently resets **all** parameters to `DefaultParam()`. To catch that error
-after clipping, use `NewFSRSWithError`, which requires v4.2 or later.
+after clipping, use `NewFSRSWithError` (available since v4.2).
 
 ```go
 f, err := fsrs.NewFSRSWithError(p)
@@ -318,9 +318,10 @@ For a scheduled review log, `ReviewLog.Due` is the card's pre-review
   the pre-review counter.
 
 `Rollback` rejects Manual logs with `ErrManualRating`. Since v4.2, `Rollback`
-and Manual entries in `Reschedule` also reject a `State` outside `New` to
-`Relearning` with `ErrCodeInvalidInput`. `Reschedule` accepts a
-Manual seed and records a Manual log for it; `Forget` produces a Manual log
+rejects logs whose `State` is outside `[New, Relearning]`, and `Reschedule`
+rejects Manual entries with that state; both return `ErrCodeInvalidInput`.
+`Reschedule` accepts a Manual seed and records a Manual log for it; `Forget`
+produces a Manual log
 with the card's current `State`, `Due`, `Stability`, `Difficulty`, and
 `RemainingSteps`. Its `ScheduledDays` is recomputed as the non-negative
 calendar-day difference from `now` to `card.Due` (0 for New cards or an
