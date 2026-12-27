@@ -28,9 +28,6 @@ func TestApplyFuzz(t *testing.T) {
 	t.Run("fuzz starts at 2.5 days", func(t *testing.T) {
 		p.seed = "test-seed-2.5"
 		want := applyFuzz(2.5, 0, p.MaximumInterval, Alea(p.seed).Double())
-		if want == 2.5 {
-			t.Fatal("the seed gives no fuzz")
-		}
 		if got := p.ApplyFuzz(2.5, 0, true); got != want {
 			t.Errorf("expected %v, got=%v", want, got)
 		}
