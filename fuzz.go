@@ -9,8 +9,11 @@ type fuzzRange struct {
 	Factor float64
 }
 
+// minFuzzInterval is the shortest interval, in days, that gets fuzz.
+const minFuzzInterval = 2.5
+
 var fuzzRanges = []fuzzRange{
-	{Start: 2.5, End: 7.0, Factor: 0.15},
+	{Start: minFuzzInterval, End: 7.0, Factor: 0.15},
 	{Start: 7.0, End: 20.0, Factor: 0.1},
 	{Start: 20.0, End: math.Inf(1), Factor: 0.05},
 }
@@ -29,16 +32,13 @@ func FuzzRanges() []fuzzRange {
 // the same day. Returns the interval unchanged when enableFuzz is false or
 // the interval is below the fuzz threshold (2.5 days).
 func (p *Parameters) ApplyFuzz(interval float64, elapsedDays float64, enableFuzz bool) float64 {
-	if !enableFuzz || interval < 2.5 {
+	if !enableFuzz || interval < minFuzzInterval {
 		return interval
 	}
-	return applyFuzz(interval, elapsedDays, p.MaximumInterval, p.seed)
+	return applyFuzz(interval, elapsedDays, p.MaximumInterval, Alea(p.seed).Double())
 }
 
-func applyFuzz(interval float64, elapsedDays float64, maximumInterval float64, seed string) float64 {
-	generator := Alea(seed)
-	fuzzFactor := generator.Double()
-
+func applyFuzz(interval, elapsedDays, maximumInterval, fuzzFactor float64) float64 {
 	minInterval, maxInterval := getFuzzRange(interval, elapsedDays, maximumInterval)
 
 	return math.Floor(fuzzFactor*float64(maxInterval-minInterval+1)) + float64(minInterval)

@@ -79,7 +79,7 @@ func TestNextInterval(t *testing.T) {
 	var intervalList []float64
 	for i := 1; i <= 10; i++ {
 		fsrs.RequestRetention = float64(i) / 10
-		intervalList = append(intervalList, fsrs.nextInterval(1, 0))
+		intervalList = append(intervalList, fsrs.nextInterval(1))
 	}
 	wantIntervalList := []float64{36500, 34793, 2508, 387, 90, 27, 9, 3, 1, 1}
 	if !reflect.DeepEqual(intervalList, wantIntervalList) {
@@ -157,7 +157,7 @@ func TestInvalidW20ValidationAndFallback(t *testing.T) {
 	}
 
 	pDefault := DefaultParam()
-	if got, want := p.nextInterval(1, 0), pDefault.nextInterval(1, 0); got != want {
+	if got, want := p.nextInterval(1), pDefault.nextInterval(1); got != want {
 		t.Fatalf("nextInterval should fallback safely, got=%v want=%v", got, want)
 	}
 }
