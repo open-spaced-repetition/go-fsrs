@@ -8,7 +8,7 @@ import "time"
 // that captures the card's pre-forget state (State, Due, Stability, Difficulty,
 // ScheduledDays, RemainingSteps). The card's LastReview is preserved.
 // Returns an error if the card or current time is invalid.
-func (f *FSRS) Forget(card Card, now time.Time, resetCount bool) (SchedulingInfo, error) {
+func (s *Scheduler) Forget(card Card, now time.Time, resetCount bool) (SchedulingInfo, error) {
 	if err := validateCard(card, now); err != nil {
 		return SchedulingInfo{}, err
 	}

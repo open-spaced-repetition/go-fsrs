@@ -5,12 +5,10 @@ import (
 	"math"
 )
 
-func (f *FSRS) computeMemoryStates(history ReviewEntries, startingState *MemoryState, returnAll bool) ([]MemoryState, error) {
+func (s *Scheduler) computeMemoryStates(history ReviewEntries, startingState *MemoryState, returnAll bool) ([]MemoryState, error) {
 	if len(history) == 0 {
 		return nil, &Error{Code: ErrCodeInvalidInput, Message: "fsrs: history must not be empty"}
 	}
-
-	model := f.model()
 
 	var states []MemoryState
 	if returnAll {
@@ -33,7 +31,7 @@ func (f *FSRS) computeMemoryStates(history ReviewEntries, startingState *MemoryS
 			return nil, &Error{Code: ErrCodeInvalidInput, Message: "fsrs: invalid delta_t, must be a finite non-negative number"}
 		}
 
-		next := model.Step(cur, review.DeltaT, review.Rating)
+		next := s.model.Step(cur, review.DeltaT, review.Rating)
 		cur = &next
 		if returnAll {
 			states = append(states, *cur)
@@ -54,8 +52,8 @@ func (f *FSRS) computeMemoryStates(history ReviewEntries, startingState *MemoryS
 }
 
 // MemoryState computes the final memory state by replaying the review history through the FSRS algorithm.
-func (f *FSRS) MemoryState(history ReviewEntries, startingState *MemoryState) (*MemoryState, error) {
-	states, err := f.computeMemoryStates(history, startingState, false)
+func (s *Scheduler) MemoryState(history ReviewEntries, startingState *MemoryState) (*MemoryState, error) {
+	states, err := s.computeMemoryStates(history, startingState, false)
 	if err != nil {
 		return nil, err
 	}
@@ -66,17 +64,33 @@ func (f *FSRS) MemoryState(history ReviewEntries, startingState *MemoryState) (*
 // When startingState is non-nil, it is included as the first entry, giving
 // len(history)+1 entries; otherwise the result has len(history) entries.
 // An empty history returns an error.
-func (f *FSRS) HistoricalMemoryStates(history ReviewEntries, startingState *MemoryState) ([]MemoryState, error) {
-	return f.computeMemoryStates(history, startingState, true)
+func (s *Scheduler) HistoricalMemoryStates(history ReviewEntries, startingState *MemoryState) ([]MemoryState, error) {
+	return s.computeMemoryStates(history, startingState, true)
 }
 
-// MemoryStateFromSM2 converts SM-2 parameters (easeFactor, interval, sm2Retention)
-// into an approximate FSRS MemoryState. This is useful when migrating from an
-// SM-2-based scheduler to FSRS.
-//
-// easeFactor must be finite and > 1; interval must be finite and >= 0;
-// sm2Retention must be finite and in (0, 1) exclusive.
-func (f *FSRS) MemoryStateFromSM2(easeFactor, interval, sm2Retention float64) (*MemoryState, error) {
-	model := f.model()
-	return model.MemoryStateFromSM2(easeFactor, interval, sm2Retention)
+// NextState computes the resulting memory state and interval for a single
+// rating, without steps, rounding, fuzz or MaximumInterval.
+// Ratings outside [Again, Easy] return the zero ItemState.
+func (s *Scheduler) NextState(current *MemoryState, desiredRetention float64, daysElapsed uint64, grade Rating) ItemState {
+	if grade < Again || grade > Easy {
+		return ItemState{}
+	}
+	return s.itemState(s.model.Step(current, float64(daysElapsed), grade), desiredRetention)
+}
+
+// NextStates is NextState for all four ratings (Again, Hard, Good, Easy).
+func (s *Scheduler) NextStates(current *MemoryState, desiredRetention float64, daysElapsed uint64) NextStates {
+	elapsed := float64(daysElapsed)
+	retrievability := 0.0
+	if !isNewMemory(current) {
+		retrievability = s.model.ForgettingCurve(*current, elapsed)
+	}
+	next := func(grade Rating) ItemState {
+		return s.itemState(s.model.stepAfter(current, elapsed, retrievability, grade), desiredRetention)
+	}
+	return NextStates{Again: next(Again), Hard: next(Hard), Good: next(Good), Easy: next(Easy)}
+}
+
+func (s *Scheduler) itemState(memory MemoryState, desiredRetention float64) ItemState {
+	return ItemState{Memory: memory, Interval: s.model.NextInterval(memory, desiredRetention)}
 }

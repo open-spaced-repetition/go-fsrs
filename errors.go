@@ -97,20 +97,20 @@ var (
 		Message: "fsrs: invalid weight W[20]: must be > 0",
 	}
 
-	// ErrInvalidRetention matches errors returned by Validate when RequestRetention is outside (0, 1].
+	// ErrInvalidRetention matches errors returned when RequestRetention is outside (0, 1].
 	ErrInvalidRetention = &Error{
 		Code:    ErrCodeInvalidRetention,
 		Message: "fsrs: invalid RequestRetention: must be in (0, 1]",
 	}
 
-	// ErrInvalidMaxInterval matches errors returned by Validate when MaximumInterval is outside (0, 36500].
+	// ErrInvalidMaxInterval matches errors returned when MaximumInterval is outside (0, 36500].
 	ErrInvalidMaxInterval = &Error{
 		Code:    ErrCodeInvalidMaxInterval,
 		Message: "fsrs: invalid MaximumInterval: must be in (0, 36500]",
 	}
 
-	// ErrInvalidSteps matches errors returned by Validate when a learning or relearning step,
-	// or NumRelearningSteps, is invalid.
+	// ErrInvalidSteps matches errors returned when a learning or relearning step is invalid
+	// or when NumRelearningSteps is negative or does not match the scheduler.
 	ErrInvalidSteps = &Error{
 		Code:    ErrCodeInvalidSteps,
 		Message: "fsrs: invalid steps: must be finite and >= 0",

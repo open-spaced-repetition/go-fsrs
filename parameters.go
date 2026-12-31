@@ -1,20 +1,5 @@
 package fsrs
 
-import (
-	"fmt"
-	"math"
-)
-
-// DefaultLearningSteps returns the default learning step delays in minutes: {1, 10}.
-func DefaultLearningSteps() []float64 {
-	return []float64{1, 10}
-}
-
-// DefaultRelearningSteps returns the default relearning step delay in minutes: {10}.
-func DefaultRelearningSteps() []float64 {
-	return []float64{10}
-}
-
 // Parameters holds the FSRS scheduler configuration: retention target,
 // interval limits, weights, fuzz and short-term settings, and learning steps.
 type Parameters struct {
@@ -74,29 +59,8 @@ func (p *Parameters) Validate() error {
 		return err
 	}
 
-	if math.IsNaN(p.RequestRetention) || math.IsInf(p.RequestRetention, 0) ||
-		p.RequestRetention <= 0 || p.RequestRetention > 1 {
-		return &Error{Code: ErrCodeInvalidRetention, Message: fmt.Sprintf("fsrs: invalid RequestRetention: must be in (0, 1], got %v", p.RequestRetention)}
-	}
-
-	if math.IsNaN(p.MaximumInterval) || math.IsInf(p.MaximumInterval, 0) ||
-		p.MaximumInterval <= 0 || p.MaximumInterval > 36500 {
-		return &Error{Code: ErrCodeInvalidMaxInterval, Message: fmt.Sprintf("fsrs: invalid MaximumInterval: must be in (0, 36500], got %v", p.MaximumInterval)}
-	}
-
-	for i, s := range p.LearningSteps {
-		if math.IsNaN(s) || math.IsInf(s, 0) || s < 0 {
-			return &Error{Code: ErrCodeInvalidSteps, Message: fmt.Sprintf("fsrs: invalid LearningSteps[%d]: must be finite and >= 0, got %v", i, s)}
-		}
-	}
-
-	for i, s := range p.RelearningSteps {
-		if math.IsNaN(s) || math.IsInf(s, 0) || s < 0 {
-			return &Error{Code: ErrCodeInvalidSteps, Message: fmt.Sprintf("fsrs: invalid RelearningSteps[%d]: must be finite and >= 0, got %v", i, s)}
-		}
-	}
-
-	return nil
+	policy := p.schedulerConfig()
+	return policy.Validate()
 }
 
 // model returns the memory model of the parameters. Unlike [NewFSRS6], it uses
@@ -127,31 +91,17 @@ func (p *Parameters) ForgettingCurve(elapsedDays float64, stability float64) flo
 	return m.ForgettingCurve(MemoryState{Stability: stability}, elapsedDays)
 }
 
-// NextState computes the resulting memory state and interval for a single rating.
-// Ratings outside [Again, Easy] return the zero ItemState.
+// NextState is [Scheduler.NextState].
 func (p *Parameters) NextState(current *MemoryState, desiredRetention float64, daysElapsed uint64, grade Rating) ItemState {
-	if grade < Again || grade > Easy {
-		return ItemState{}
-	}
-	m := p.model()
-	return m.itemState(m.Step(current, float64(daysElapsed), grade), desiredRetention)
+	return p.scheduler().NextState(current, desiredRetention, daysElapsed, grade)
 }
 
-// NextStates computes the resulting memory state and interval for all four
-// ratings (Again, Hard, Good, Easy).
+// NextStates is [Scheduler.NextStates].
 func (p *Parameters) NextStates(current *MemoryState, desiredRetention float64, daysElapsed uint64) NextStates {
-	m := p.model()
-	elapsed := float64(daysElapsed)
-	retrievability := 0.0
-	if !isNewMemory(current) {
-		retrievability = m.ForgettingCurve(*current, elapsed)
-	}
-	next := func(grade Rating) ItemState {
-		return m.itemState(m.stepAfter(current, elapsed, retrievability, grade), desiredRetention)
-	}
-	return NextStates{Again: next(Again), Hard: next(Hard), Good: next(Good), Easy: next(Easy)}
+	return p.scheduler().NextStates(current, desiredRetention, daysElapsed)
 }
 
-func (m *FSRS6) itemState(memory MemoryState, desiredRetention float64) ItemState {
-	return ItemState{Memory: memory, Interval: m.NextInterval(memory, desiredRetention)}
+// ApplyFuzz is [Scheduler.ApplyFuzz].
+func (p *Parameters) ApplyFuzz(interval float64, elapsedDays float64, enableFuzz bool) float64 {
+	return p.scheduler().ApplyFuzz(interval, elapsedDays, enableFuzz)
 }
