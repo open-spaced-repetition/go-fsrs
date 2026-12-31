@@ -1,7 +1,7 @@
 package fsrs
 
-// longTermScheduler has no steps: every review schedules the card at least one
-// day ahead.
+// longTermScheduler has no steps: every review gives at least one scheduled
+// day, although Due never goes past MaximumInterval.
 type longTermScheduler struct {
 	*review
 }

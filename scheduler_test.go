@@ -1117,3 +1117,26 @@ func TestHardDayScaleStepLearningCard(t *testing.T) {
 		})
 	}
 }
+
+// A card imported without its last review counts as reviewed today.
+func TestReviewCardWithoutLastReview(t *testing.T) {
+	f := NewFSRS(DefaultParam())
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	without := Card{State: Review, Stability: 10, Difficulty: 5}
+	today := without
+	today.LastReview = now
+
+	got, err := f.Repeat(without, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := f.Repeat(today, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rating := range []Rating{Again, Hard, Good, Easy} {
+		if got[rating].Card != want[rating].Card {
+			t.Errorf("%v: card = %+v, want %+v", rating, got[rating].Card, want[rating].Card)
+		}
+	}
+}
