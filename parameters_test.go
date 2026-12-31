@@ -102,21 +102,17 @@ func TestClipWeights(t *testing.T) {
 
 	t.Run("W17 W18 dynamic ceiling with multiple relearning steps", func(t *testing.T) {
 		p := defaultParams()
-		p.NumRelearningSteps = 2
-		originalW17 := p.Weights[17]
+		p.NumRelearningSteps = 3
 		originalW18 := p.Weights[18]
 		p.clip()
-		if p.Weights[17] > 2.0 {
-			t.Errorf("W[17]: expected <= 2.0, got=%v", p.Weights[17])
+		// sqrt(-(ln(w11) + ln(2^w13-1) + w14*0.3) / 3)
+		if want := 0.490273; math.Abs(p.Weights[17]-want) > 1e-6 {
+			t.Errorf("W[17]: got=%v, want the ceiling %v", p.Weights[17], want)
 		}
-		if p.Weights[18] > 2.0 {
-			t.Errorf("W[18]: expected <= 2.0, got=%v", p.Weights[18])
-		}
-		if p.Weights[17] > originalW17+1e-8 || p.Weights[18] > originalW18+1e-8 {
-			t.Errorf("W[17]/W[18] should not increase: W[17]=%v (was %v), W[18]=%v (was %v)", p.Weights[17], originalW17, p.Weights[18], originalW18)
+		if p.Weights[18] != originalW18 {
+			t.Errorf("W[18]: got=%v, want %v, which is below the ceiling", p.Weights[18], originalW18)
 		}
 	})
-
 	t.Run("W19 lower bound depends on EnableShortTerm", func(t *testing.T) {
 		p := defaultParams()
 		p.EnableShortTerm = true
@@ -169,11 +165,8 @@ func TestClipWeights(t *testing.T) {
 		p.Weights[17] = 1.5
 		p.Weights[18] = 1.5
 		p.clip()
-		if p.Weights[17] < 0.01-1e-10 || p.Weights[18] < 0.01-1e-10 {
-			t.Errorf("W[17]/W[18]: expected >= 0.01 (clamped ceiling), got=%v/%v", p.Weights[17], p.Weights[18])
-		}
-		if p.Weights[17] > 2.0+1e-10 || p.Weights[18] > 2.0+1e-10 {
-			t.Errorf("W[17]/W[18]: expected <= 2.0, got=%v/%v", p.Weights[17], p.Weights[18])
+		if p.Weights[17] != 0.01 || p.Weights[18] != 0.01 {
+			t.Errorf("W[17]/W[18]: got=%v/%v, want 0.01", p.Weights[17], p.Weights[18])
 		}
 	})
 }

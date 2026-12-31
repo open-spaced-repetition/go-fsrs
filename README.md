@@ -11,6 +11,11 @@ A Go library for building spaced-repetition systems with [FSRS](https://github.c
 | `go-fsrs/optimizer` | Train FSRS parameters from review logs | ![FSRS](https://img.shields.io/badge/FSRS-v6-blue?style=flat-square) | ![status](https://img.shields.io/badge/status-in_development-orange?style=flat-square) |
 | `go-fsrs/simulator` | Simulate deck workload and optimal retention | ![FSRS](https://img.shields.io/badge/FSRS-v6-blue?style=flat-square) | ![version](https://img.shields.io/github/v/tag/open-spaced-repetition/go-fsrs?style=flat-square) |
 
+> [!NOTE]
+> This page describes v5, which is not released yet. The command below installs
+> v4, documented on the [`v4` branch](https://github.com/open-spaced-repetition/go-fsrs/tree/v4).
+> To try v5, replace `@latest` with `@main`.
+
 ## Install
 
 ```bash
@@ -30,7 +35,15 @@ import (
 )
 
 func main() {
-	s := fsrs.NewFSRS(fsrs.DefaultParam())
+	model, err := fsrs.NewFSRS6(fsrs.DefaultFSRS6Config())
+	if err != nil {
+		panic(err)
+	}
+	s, err := fsrs.NewScheduler(model, fsrs.DefaultSchedulerConfig())
+	if err != nil {
+		panic(err)
+	}
+
 	now := time.Now()
 	card := fsrs.NewCard(now)
 
@@ -49,20 +62,27 @@ func main() {
 }
 ```
 
-`NewFSRS` and `NewFSRSWithError` both clip weights before validation.
-If validation fails, `NewFSRS` resets all parameters to defaults and
-`NewFSRSWithError` returns a nil scheduler and the validation error.
+The model predicts how well a card is remembered, and the scheduler decides when
+it is due. Each has its own config:
+
+| Config | Fields |
+|---|---|
+| `FSRS6Config` | `Weights`, `EnableShortTerm`, `NumRelearningSteps` |
+| `SchedulerConfig` | `RequestRetention`, `MaximumInterval`, `EnableFuzz`, `LearningSteps`, `RelearningSteps` |
+
+`NewFSRS6` clips the weights to the supported ranges. Any other invalid value is
+an error. Both the model and the scheduler are immutable and safe for concurrent
+use, and several schedulers can share a model.
 
 See the [GoDoc](https://pkg.go.dev/github.com/open-spaced-repetition/go-fsrs/v4) for the full API reference.
 
 ## API
 
-### High-level (`*FSRS`)
+### Scheduler
 
-`*FSRS` is the complete scheduling layer. It walks a `Card` through its lifecycle
-(New → Learning → Review → Relearning), applies learning steps and short-term
-memory updates, optionally fuzzes intervals, and validates all input with
-structured errors. This is the recommended entry point for most applications:
+`*Scheduler` walks a `Card` through its lifecycle (New → Learning → Review →
+Relearning), applies learning steps, optionally fuzzes intervals, and validates
+all input with structured errors. This is the entry point for most applications:
 
 | Method | Returns | Purpose |
 |---|---|---|
@@ -74,52 +94,40 @@ structured errors. This is the recommended entry point for most applications:
 | `Rollback(card, log)` | `(Card, error)` | Revert a review using its `ReviewLog`. |
 | `MemoryState(history, start)` | `(*MemoryState, error)` | Derive stability/difficulty from `ReviewEntries`. |
 | `HistoricalMemoryStates(history, start)` | `([]MemoryState, error)` | All intermediate memory states. |
+| `NextState(state, retention, days, grade)` | `ItemState` | Memory and ideal interval after a rating, with no steps, rounding or fuzz. |
+| `NextStates(state, retention, days)` | `NextStates` | The same for all four ratings. |
+| `ApplyFuzz(interval, elapsedDays, enable)` | `float64` | Fuzz an interval computed outside the scheduler. |
+| `Model()` / `Config()` | `Model` / `SchedulerConfig` | The model and a copy of the config. |
 
-### Low-level (`Parameters` / `Scheduler`)
+Set `EnableFuzz` in the config to spread reviews across nearby days. The
+randomness is seeded per review for reproducibility.
 
-`Parameters` exposes the raw FSRS algorithm — given a `MemoryState` and a rating,
-it computes the next stability, difficulty, and ideal review interval. There is no
-scheduler, no card state machine, no learning steps, and no fuzz — just the core
-math that the scheduler itself builds upon:
+### Model
 
-| Method | Returns |
-|---|---|
-| `ForgettingCurve(elapsedDays, stability)` | `float64` |
-| `NextState(state, retention, days, grade)` | `ItemState` |
-| `NextStates(state, retention, days)` | `NextStates` |
-| `ApplyFuzz(interval, elapsedDays, enable)` | `float64` |
+`Model` is the raw FSRS algorithm. It has no card states, learning steps or fuzz.
+`FSRS6` is the only model so far:
 
-`NewBasicScheduler` / `NewLongTermScheduler` return a lightweight `*Scheduler` that
-drives a single `Card` through steps and fuzz without validation. Neither `Preview()`
-nor `Review(grade)` returns an error:
-
-| Method | Returns |
-|---|---|
-| `Preview()` | `RecordLog` |
-| `Review(grade)` | `SchedulingInfo` |
+| Method | Returns | Purpose |
+|---|---|---|
+| `Step(state, elapsedDays, grade)` | `MemoryState` | Memory after a review. A `nil` state is a new card. |
+| `NextInterval(state, retention)` | `float64` | Days until recall falls to the retention. |
+| `ForgettingCurve(state, elapsedDays)` | `float64` | Probability of recall. |
+| `MemoryStateFromSM2(ease, interval, retention)` | `(*MemoryState, error)` | Approximate memory of a card scheduled with SM-2. |
 
 ```go
-p := fsrs.DefaultParam()
-next := p.NextState(&fsrs.MemoryState{Stability: 5.0, Difficulty: 5.0}, 0.9, 3, fsrs.Good)
-fmt.Println(next.Interval)
-
-now := time.Now()
-card := fsrs.NewCard(now)
-s := p.NewBasicScheduler(card, now)
-fmt.Println(s.Review(fsrs.Good).Card.Due)
+state := model.Step(&fsrs.MemoryState{Stability: 5, Difficulty: 5}, 3, fsrs.Good)
+fmt.Println(model.NextInterval(state, 0.9))
 ```
-
-Enable interval fuzz with `p.EnableFuzz = true`. This will cause the scheduler to spread reviews across nearby days. The randomness is seeded per-card for reproducibility.
 
 ### Weights
 
-FSRS v6 uses a 21-element weight vector (`Weights` = `[21]float64`). [`DefaultWeights()`](https://github.com/open-spaced-repetition/awesome-fsrs/wiki/The-Algorithm#default-parameters) returns the built-in baseline; the helpers below convert from older formats:
+FSRS v6 uses a 21-element weight vector (`FSRS6Weights` = `[21]float64`). [`DefaultFSRS6Weights()`](https://github.com/open-spaced-repetition/awesome-fsrs/wiki/The-Algorithm#default-parameters) returns the built-in baseline; the helpers below convert from older formats:
 
 | Helper | Input | Converts from |
 |---|---|---|
 | `ConvertV5Weights` | `[19]float64` | FSRS v5 |
 | `ConvertV45Weights` | `[17]float64` | FSRS v4.5 |
-| `MigrateWeights` | `[]float64` | Auto-detect (17/19/21) |
+| `MigrateFSRS6Weights` | `[]float64` | Auto-detect (17/19/21) |
 
 ### Simulator
 
@@ -130,17 +138,16 @@ of a deck over the coming days:
 config := simulator.DefaultConfig()
 config.DeckSize = 1000
 config.LearnLimit = 10 // new cards per day
-params := fsrs.DefaultParam()
 
-// A year of study with the default FSRS parameters.
-result, err := simulator.SimulateSummary(config, params, 42, nil)
+// A year of study with the scheduler created above.
+result, err := simulator.SimulateSummary(config, s, 42, nil)
 if err != nil {
 	panic(err)
 }
 fmt.Printf("study time: %.0f minutes per day\n", result.Cost/60/float64(config.LearnSpan))
 
 // The retention with the least study time per memorized card.
-retention, err := simulator.OptimalRetention(context.Background(), config, params, nil)
+retention, err := simulator.OptimalRetention(context.Background(), config, s, nil)
 if err != nil {
 	panic(err)
 }
@@ -174,11 +181,11 @@ if errors.As(err, &fsrsErr) {
 }
 ```
 
-## Migrating from v3
+## Migrating
 
-See [MIGRATION.md](./MIGRATION.md) for the v3 -> v4 migration guide, including
-API changes, parameter and weight conversion, persisted-card repair, and
-review-log caveats.
+See [MIGRATION.md](./MIGRATION.md) for the changes from v4 to v5, and for the
+v3 -> v4 migration guide, including API changes, parameter and weight conversion,
+persisted-card repair, and review-log caveats.
 
 ## Contributing
 

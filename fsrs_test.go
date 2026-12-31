@@ -166,11 +166,12 @@ func TestNextStatesMemoryStateAllRatingsShortTerm(t *testing.T) {
 }
 
 func TestNextStatesMemoryStateLongTerm(t *testing.T) {
-	f := newScheduler(t, defaultParams())
-	// The expected values come from fsrs-rs with W[19] at zero, which NewFSRS6
-	// would clip.
-	weights := &f.model.(*FSRS6).config.Weights
-	weights[17], weights[18], weights[19] = 0, 0, 0
+	// The expected values come from fsrs-rs. W[19] can only be zero without the
+	// short-term rules.
+	p := defaultParams()
+	p.EnableShortTerm = false
+	p.Weights[17], p.Weights[18], p.Weights[19] = 0, 0, 0
+	f := newScheduler(t, p)
 	ratings := []Rating{Again, Good, Good, Good, Good, Good}
 	deltaTs := []uint64{0, 0, 1, 3, 8, 21}
 

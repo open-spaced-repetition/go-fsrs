@@ -1,11 +1,90 @@
-# Migrating from go-fsrs v3
+# Migrating go-fsrs
+
+- [From v4 to v5](#from-v4-to-v5)
+- [From v3 to v4](#from-v3-to-v4)
+
+## From v4 to v5
+
+v5 is in development, and its module path is still `/v4`. It separates the
+memory model from the scheduler, so that other FSRS versions can use the same
+scheduler. With FSRS-6, schedules are identical to v4, and stored cards and
+review logs need no change.
+
+```go
+// v4
+p := fsrs.DefaultParam()
+p.W = weights
+p.RequestRetention = 0.85
+f, err := fsrs.NewFSRSWithError(p)
+
+// v5
+modelConfig := fsrs.DefaultFSRS6Config()
+modelConfig.Weights = weights
+model, err := fsrs.NewFSRS6(modelConfig)
+if err != nil {
+	return err
+}
+config := fsrs.DefaultSchedulerConfig()
+config.RequestRetention = 0.85
+s, err := fsrs.NewScheduler(model, config)
+if err != nil {
+	return err
+}
+```
+
+| v4 | v5 |
+| --- | --- |
+| `Parameters`, `DefaultParam()` | `FSRS6Config`, `DefaultFSRS6Config()` for `Weights` and `EnableShortTerm`; `SchedulerConfig`, `DefaultSchedulerConfig()` for the other fields |
+| `NewFSRS(p)`, `NewFSRSWithError(p)` | `NewFSRS6(modelConfig)` and `NewScheduler(model, config)` |
+| `*FSRS` | `*Scheduler`, with the same methods except the ones below |
+| `f.W`, `f.RequestRetention` and the other fields | `model.Config().Weights` and `s.Config()` |
+| `p.Validate()` | `modelConfig.Validate()` and `config.Validate()` |
+| `f.MemoryStateFromSM2(...)` | `model.MemoryStateFromSM2(...)` |
+| `ForgettingCurve(elapsedDays, stability)` | `model.ForgettingCurve(state, elapsedDays)`, with the arguments in the other order |
+| `p.NextState(...)`, `p.NextStates(...)`, `p.ApplyFuzz(...)` | The same methods on `*Scheduler` |
+| `p.NewBasicScheduler(card, now)`, `p.NewLongTermScheduler(card, now)` | `NewScheduler`; the long-term rules apply when `EnableShortTerm` is false |
+| `Scheduler`, one pass over a card, with `Preview()` and `Review(grade)` | `s.Repeat(card, now)` and `s.Next(card, now, grade)`, which return errors. `Scheduler` is now the type that replaces `*FSRS` |
+| `Parameters.Decay`, `Parameters.Factor` | Removed; they always follow `W[20]` |
+| `Weights`, `DefaultWeights()`, `MigrateWeights()` | `FSRS6Weights`, `DefaultFSRS6Weights()`, `MigrateFSRS6Weights()` |
+| `simulator` functions with `Parameters` | The same functions with a `*fsrs.Scheduler` |
+
+What behaves differently:
+
+- Weights outside the supported ranges are still clipped, but any other invalid
+  value is an error, and so are weights that are all zero. `NewFSRS` used to
+  replace every parameter, including the weights, with the defaults.
+- `NextState`, `NextStates` and `ForgettingCurve` always use the clipped weights.
+  In v4, a `Parameters` that did not come from `NewFSRS` used them as given.
+- A `Scheduler` cannot be changed after it is created. To change the retention,
+  edit a copy from `s.Config()` and call `NewScheduler` with `s.Model()`.
+- `NumRelearningSteps` in `FSRS6Config` must match the number of
+  `RelearningSteps` when either is above one, because it limits two weights. v4
+  read it from the steps.
+- Decoding JSON into `FSRS6Weights` fails unless it has exactly 21 values.
+
+The JSON of a stored `Parameters` can be decoded into both configs:
+
+```go
+modelConfig := fsrs.DefaultFSRS6Config()
+config := fsrs.DefaultSchedulerConfig()
+if err := json.Unmarshal(data, &modelConfig); err != nil {
+	return err
+}
+if err := json.Unmarshal(data, &config); err != nil {
+	return err
+}
+modelConfig.NumRelearningSteps = len(config.RelearningSteps)
+```
+
+## From v3 to v4
 
 This guide covers v3.x (tested with v3.3.1) to v4.x. v4 changes the module
 path, uses FSRS-6, returns errors from scheduling calls, and validates
-persisted cards. Back up cards, logs, and parameters before starting: v4
+persisted cards. Its examples use the v4 API; to reach v5, apply the section
+above afterwards. Back up cards, logs, and parameters before starting: v4
 writes fields that v3 ignores, so rolling back to v3 loses data.
 
-## Compatibility at a glance
+### Compatibility at a glance
 
 | Area | v3 | v4 | Action |
 | --- | --- | --- | --- |
@@ -19,7 +98,7 @@ writes fields that v3 ignores, so rolling back to v3 loses data.
 | Parameters | No learning steps | `LearningSteps` / `RelearningSteps` | Set defaults or custom values |
 | `NewCard()` | `Due` is zero | `Due` defaults to now | Pass an explicit time if needed |
 
-## 1. Migrate the API
+### 1. Migrate the API
 
 ```go
 // v3
@@ -169,7 +248,7 @@ if err := p.Validate(); err != nil {
 If your JSON may omit fields, use pointers or a map so missing values keep the
 `DefaultParam` defaults.
 
-## 2. Migrate persisted data
+### 2. Migrate persisted data
 
 | v3 `Card` | v4 `Card` | Action |
 | --- | --- | --- |
@@ -422,7 +501,7 @@ is `New`), not from the last `Collections` card. If you persist
 `RescheduleItem` as the final card after a full-history replay, copy
 `RemainingSteps` from the last `Collections` card first.
 
-## 3. Verify and roll out
+### 3. Verify and roll out
 
 v4 is not a drop-in scheduler with identical output. Expect different
 intervals: FSRS-6 uses 21 weights and new short-term/forget formulas, learning
@@ -443,7 +522,7 @@ Rollout checklist:
    switching writes.
 8. Deploy, monitor error rates and first reviews, and keep the rollback copy.
 
-## Reference
+### Reference
 
 Removed or renamed APIs:
 

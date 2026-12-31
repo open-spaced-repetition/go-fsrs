@@ -15,7 +15,7 @@ func isFiniteValue(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-// clampMemoryForMigration mirrors the memory clamp in the "Migrating from v3"
+// clampMemoryForMigration mirrors the memory clamp in the "From v3 to v4"
 // documented migration recipe. Keep it in sync with the guide.
 func clampMemoryForMigration(v, lo, hi float64) float64 {
 	if math.IsNaN(v) {
