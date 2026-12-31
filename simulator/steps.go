@@ -28,13 +28,13 @@ const noFirstRating fsrs.Rating = 0
 //
 // costs and transitions must come from a valid Config.
 //
-// Two behaviors differ from fsrs-rs. With EnableShortTerm false the steps are
-// skipped, as if stepCount were 0: the long-term scheduler has no steps, and
-// NextState would apply the long-term formula to same-day ratings. Stability
+// Two behaviors differ from fsrs-rs. For FSRS-6 with EnableShortTerm false the
+// steps are skipped, as if stepCount were 0: its scheduler has no steps, and
+// the model would apply the long-term formula to same-day ratings. Stability
 // is also floored at fsrs.SMin (0.001) after each rating, while the fsrs-rs
 // simulator uses 0.0001.
 func simulateSteps(
-	params *fsrs.Parameters,
+	model studyModel,
 	memory fsrs.MemoryState,
 	first fsrs.Rating,
 	costs *[4]float64,
@@ -42,7 +42,7 @@ func simulateSteps(
 	stepCount int,
 	draw func() float64,
 ) (fsrs.MemoryState, float64) {
-	s := steps{params, costs, transitions, stepCount}
+	s := steps{model, costs, transitions, stepCount}
 	path := s.start(memory, first)
 	for !s.done(&path) {
 		s.rate(&path, fsrs.Rating(weightedIndex(transitions[path.rating-1][:], draw())+1))
@@ -52,7 +52,7 @@ func simulateSteps(
 
 // steps holds the rules of the learning or relearning steps of a day.
 type steps struct {
-	params      *fsrs.Parameters
+	model       studyModel
 	costs       *[4]float64
 	transitions *[3][4]float64
 	count       int
@@ -83,12 +83,12 @@ func (s steps) start(memory fsrs.MemoryState, first fsrs.Rating) stepPath {
 }
 
 func (s steps) done(path *stepPath) bool {
-	return !s.params.EnableShortTerm || path.completed >= path.target ||
+	return s.model.skipsSteps || path.completed >= path.target ||
 		path.rating == fsrs.Easy || path.draws == maxStepDraws
 }
 
 func (s steps) rate(path *stepPath, rating fsrs.Rating) {
-	path.memory = s.params.NextState(&path.memory, s.params.RequestRetention, 0, rating).Memory
+	path.memory = s.model.Step(&path.memory, 0, rating)
 	path.cost += s.costs[rating-1]
 	path.rating = rating
 	path.draws++

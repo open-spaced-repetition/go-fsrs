@@ -10,8 +10,8 @@ import (
 )
 
 func TestReschedule(t *testing.T) {
-	p := DefaultParam()
-	f := NewFSRS(p)
+	p := defaultParams()
+	f := newScheduler(t, p)
 
 	t.Run("basic grade replay matches direct replay", func(t *testing.T) {
 		reviewTimes := []time.Time{
@@ -90,9 +90,9 @@ func TestReschedule(t *testing.T) {
 	})
 
 	t.Run("basic grade long-term", func(t *testing.T) {
-		ltParam := DefaultParam()
+		ltParam := defaultParams()
 		ltParam.EnableShortTerm = false
-		ltFsrs := NewFSRS(ltParam)
+		ltFsrs := newScheduler(t, ltParam)
 
 		reviewTimes := []time.Time{
 			time.Date(2024, 9, 13, 0, 0, 0, 0, time.UTC),
@@ -866,7 +866,7 @@ func TestReschedule(t *testing.T) {
 }
 
 func TestRescheduleRejectsAnInvalidManualState(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	reviewTime := time.Date(2024, 9, 13, 0, 0, 0, 0, time.UTC)
 	for _, state := range []State{State(42), State(-1), Relearning + 1} {
 		t.Run(fmt.Sprintf("state %d", state), func(t *testing.T) {

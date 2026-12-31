@@ -39,7 +39,7 @@ type Config struct {
 	// MaximumInterval caps the interval (in days) the simulator allows. It
 	// must be at least 1, the shortest interval the simulator schedules.
 	// The effective cap is the smaller of this value and the core
-	// Parameters.MaximumInterval, rounded down to whole days. The one-day
+	// SchedulerConfig.MaximumInterval, rounded down to whole days. The one-day
 	// minimum takes precedence when the core value is below 1.
 	MaximumInterval float64 `json:"MaximumInterval"`
 	// FirstRatingProb holds the probability of each first rating
@@ -80,7 +80,7 @@ type Config struct {
 	// number of LearningStepTransitions rows. A first rating of Good
 	// counts as one step even if an Again follows, as in fsrs-rs. An Easy
 	// or five further ratings in the same day also end the steps. The core
-	// Parameters.EnableShortTerm must be true; otherwise the steps are
+	// FSRS6Config.EnableShortTerm must be true; otherwise the steps are
 	// skipped, as with a count of 0.
 	LearningStepCount int `json:"LearningStepCount"`
 	// RelearningStepCount is the same count for relearning steps.

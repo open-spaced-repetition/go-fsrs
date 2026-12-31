@@ -10,7 +10,7 @@ import (
 // (ErrManualRating), if the rating is outside [Again, Easy] (ErrInvalidRating),
 // or if the logged state is outside [New, Relearning], which is an
 // ErrCodeInvalidInput *Error.
-func (f *FSRS) Rollback(card Card, log ReviewLog) (Card, error) {
+func (s *Scheduler) Rollback(card Card, log ReviewLog) (Card, error) {
 	if log.Rating == Manual {
 		return Card{}, ErrManualRating
 	}

@@ -107,7 +107,7 @@ func TestOptimalRetentionMatchesFSRSRS(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := OptimalRetention(context.Background(), tc.cfg, fsrs.DefaultParam(), nil)
+			got, err := OptimalRetention(context.Background(), tc.cfg, defaultScheduler(t), nil)
 			if err != nil {
 				t.Fatalf("OptimalRetention() error = %v", err)
 			}
@@ -130,18 +130,18 @@ func smallExpensiveConfig() Config {
 func TestOptimalRetentionIsReproducible(t *testing.T) {
 	cfg := smallExpensiveConfig()
 	existing := []Card{reviewCard("a", 3, -8, -3), reviewCard("b", 7, -2, 4)}
-	params := fsrs.DefaultParam()
-	want, err := OptimalRetention(context.Background(), cfg, params, existing)
+	scheduler := defaultScheduler(t)
+	want, err := OptimalRetention(context.Background(), cfg, scheduler, existing)
 	if err != nil {
 		t.Fatalf("OptimalRetention() error = %v", err)
 	}
 	if want <= minRetention || want >= maxRetention {
 		t.Fatalf("retention = %v is not inside the bounds, so this test proves nothing", want)
 	}
-	// The caller's retention does not matter, not even an invalid one.
-	for _, retention := range []float64{0.9, 0.75, 0, math.NaN()} {
-		params.RequestRetention = retention
-		if got, err := OptimalRetention(context.Background(), cfg, params, existing); err != nil || got != want {
+	// The retention of the scheduler does not matter.
+	for _, retention := range []float64{0.9, 0.75, 1} {
+		scheduler := schedulerAt(t, retention)
+		if got, err := OptimalRetention(context.Background(), cfg, scheduler, existing); err != nil || got != want {
 			t.Errorf("RequestRetention %v: OptimalRetention() = %v, %v, want exactly %v", retention, got, err, want)
 		}
 	}
@@ -153,19 +153,20 @@ func TestOptimalRetentionUsesInput(t *testing.T) {
 	for i := range existing {
 		existing[i] = reviewCard("", float64(1+i%10), -float64(1+i), float64(i%20))
 	}
-	weights := fsrs.DefaultParam()
-	weights.W[20] = 0.5
+	weights := schedulerWith(t, func(modelConfig *fsrs.FSRS6Config, _ *fsrs.SchedulerConfig) {
+		modelConfig.Weights[20] = 0.5
+	})
 	results := map[float64]string{}
 	for _, tc := range []struct {
-		name     string
-		params   fsrs.Parameters
-		existing []Card
+		name      string
+		scheduler *fsrs.Scheduler
+		existing  []Card
 	}{
-		{"new deck", fsrs.DefaultParam(), nil},
-		{"existing cards", fsrs.DefaultParam(), existing},
+		{"new deck", defaultScheduler(t), nil},
+		{"existing cards", defaultScheduler(t), existing},
 		{"other weights", weights, nil},
 	} {
-		got, err := OptimalRetention(context.Background(), cfg, tc.params, tc.existing)
+		got, err := OptimalRetention(context.Background(), cfg, tc.scheduler, tc.existing)
 		if err != nil {
 			t.Fatalf("%s: error = %v", tc.name, err)
 		}
@@ -192,7 +193,7 @@ func TestOptimalRetentionErrors(t *testing.T) {
 		{"invalid config", invalid, nil},
 		{"too many cards", one, make([]Card, 2)},
 	} {
-		got, err := OptimalRetention(context.Background(), tc.cfg, fsrs.DefaultParam(), tc.existing)
+		got, err := OptimalRetention(context.Background(), tc.cfg, defaultScheduler(t), tc.existing)
 		var fsrsErr *fsrs.Error
 		if !errors.As(err, &fsrsErr) || fsrsErr.Code != fsrs.ErrCodeInvalidInput || got != 0 {
 			t.Errorf("%s: OptimalRetention() = %v, %v, want 0 and code %v", tc.name, got, err, fsrs.ErrCodeInvalidInput)
@@ -201,15 +202,16 @@ func TestOptimalRetentionErrors(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got, err := OptimalRetention(ctx, DefaultConfig(), fsrs.DefaultParam(), nil); !errors.Is(err, context.Canceled) || got != 0 {
+	if got, err := OptimalRetention(ctx, DefaultConfig(), defaultScheduler(t), nil); !errors.Is(err, context.Canceled) || got != 0 {
 		t.Errorf("cancelled: OptimalRetention() = %v, %v, want 0 and %v", got, err, context.Canceled)
 	}
 }
 
 func BenchmarkOptimalRetention(b *testing.B) {
 	b.ReportAllocs()
+	scheduler := defaultScheduler(b)
 	for b.Loop() {
-		if _, err := OptimalRetention(context.Background(), DefaultConfig(), fsrs.DefaultParam(), nil); err != nil {
+		if _, err := OptimalRetention(context.Background(), DefaultConfig(), scheduler, nil); err != nil {
 			b.Fatal(err)
 		}
 	}

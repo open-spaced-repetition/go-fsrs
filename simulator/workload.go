@@ -24,7 +24,7 @@ const (
 // ports expected_workload from fsrs-rs.
 //
 // The estimate is computed directly, without random sampling, so it is smooth
-// enough to compare values of Parameters.RequestRetention, for example in a
+// enough to compare values of RequestRetention, for example in a
 // retention slider. Use Simulate for daily series, or when daily limits matter:
 // the estimate ignores MaxCostPerDay and ReviewLimit, and assumes that every
 // review happens on the day it is due.
@@ -38,9 +38,8 @@ const (
 //
 // Each call uses about 70 kB of memory per day of LearnSpan, or 25 MB for a
 // year, and nothing can be reused for another retention.
-func ExpectedWorkload(config Config, params fsrs.Parameters) (float64, error) {
-	scheduler, err := validateInput(&config, params, nil)
-	if err != nil || config.LearnSpan == 0 {
+func ExpectedWorkload(config Config, scheduler *fsrs.Scheduler) (float64, error) {
+	if err := validateInput(&config, scheduler, nil); err != nil || config.LearnSpan == 0 {
 		return 0, err
 	}
 	return newWorkloadEstimator(&config, scheduler).newCard(0), nil
@@ -57,9 +56,8 @@ func ExpectedWorkload(config Config, params fsrs.Parameters) (float64, error) {
 // no time.
 //
 // The approximations and the memory use are the ones of ExpectedWorkload.
-func ExpectedWorkloadWithExistingCards(config Config, params fsrs.Parameters, existing []Card) (float64, error) {
-	scheduler, err := validateInput(&config, params, existing)
-	if err != nil || config.LearnSpan == 0 {
+func ExpectedWorkloadWithExistingCards(config Config, scheduler *fsrs.Scheduler, existing []Card) (float64, error) {
+	if err := validateInput(&config, scheduler, existing); err != nil || config.LearnSpan == 0 {
 		return 0, err
 	}
 	return newWorkloadEstimator(&config, scheduler).deck(existing), nil
@@ -68,7 +66,7 @@ func ExpectedWorkloadWithExistingCards(config Config, params fsrs.Parameters, ex
 // workloadEstimator holds the expected cost of every memory state on every day.
 type workloadEstimator struct {
 	config    *Config
-	params    *fsrs.Parameters
+	model     studyModel
 	intervals intervalRule
 
 	stabilities []float64
@@ -97,8 +95,8 @@ type weightedReview struct {
 	probability float32
 }
 
-func newWorkloadEstimator(config *Config, params *fsrs.Parameters) *workloadEstimator {
-	e := &workloadEstimator{config: config, params: params, intervals: newIntervalRule(config, params), kinds: make(map[nextReview]int32)}
+func newWorkloadEstimator(config *Config, scheduler *fsrs.Scheduler) *workloadEstimator {
+	e := &workloadEstimator{config: config, model: newStudyModel(scheduler.Model()), intervals: newIntervalRule(config, scheduler), kinds: make(map[nextReview]int32)}
 
 	logLimit := math.Log(min(longStabilityStep/(1-math.Exp(-logStabilityStep)), gridMaxStability))
 	for i := 0; ; i++ {
@@ -165,19 +163,18 @@ func (e *workloadEstimator) computeCosts() {
 	for state := range states {
 		memory := e.memory(state)
 		elapsed := e.intervals.days(memory.Stability)
-		next := e.params.NextStates(&memory, e.params.RequestRetention, uint64(elapsed))
-		probability := e.ratingProbabilities(elapsed, memory.Stability)
+		next, probability := e.review(memory, elapsed)
 
 		cost := 0.0
 		for i, p := range probability {
 			cost += float64(p * costs[i])
 		}
 		reviewCost[state] = float32(cost)
-		for i, pass := range [3]fsrs.MemoryState{next.Hard.Memory, next.Good.Memory, next.Easy.Memory} {
+		for i, pass := range next[1:] {
 			passes[state][i] = weightedReview{e.next(pass), float32(probability[i+1])}
 		}
 
-		lapses[state].kind = e.lapseKind(next.Again.Memory)
+		lapses[state].kind = e.lapseKind(next[0])
 		lapses[state].probability = float32(probability[0])
 	}
 
@@ -211,11 +208,15 @@ func (e *workloadEstimator) costFrom(day int, next nextReview) float32 {
 	return e.costs[due*e.states()+int(next.state)]
 }
 
-// ratingProbabilities returns the probability of each rating of a review.
-func (e *workloadEstimator) ratingProbabilities(elapsed, stability float64) [4]float64 {
-	recall := e.params.ForgettingCurve(elapsed, stability)
+// review returns the memory state after each rating of a review, from Again to
+// Easy, and the probability of each rating.
+func (e *workloadEstimator) review(memory fsrs.MemoryState, elapsed float64) (next [4]fsrs.MemoryState, probability [4]float64) {
+	for i := range next {
+		next[i] = e.model.Step(&memory, elapsed, fsrs.Rating(i+1))
+	}
+	recall := e.model.ForgettingCurve(memory, elapsed)
 	passes := &e.config.ReviewRatingProb
-	return [4]float64{1 - recall, recall * passes[0], recall * passes[1], recall * passes[2]}
+	return next, [4]float64{1 - recall, recall * passes[0], recall * passes[1], recall * passes[2]}
 }
 
 // relearning is where the relearning steps of a lapse lead and their expected
@@ -259,7 +260,7 @@ func (e *workloadEstimator) relearnNew() {
 func (e *workloadEstimator) relearn(memory fsrs.MemoryState) relearning {
 	var r relearning
 	index := make(map[nextReview]int)
-	s := steps{e.params, &e.config.StateRatingCosts[relearningCosts], &e.config.RelearningStepTransitions, e.config.RelearningStepCount}
+	s := steps{e.model, &e.config.StateRatingCosts[relearningCosts], &e.config.RelearningStepTransitions, e.config.RelearningStepCount}
 	s.walk(memory, noFirstRating, func(memory fsrs.MemoryState, probability, cost float64) {
 		r.cost += float64(probability * cost)
 		next := e.next(memory)
@@ -309,7 +310,7 @@ func (e *workloadEstimator) newCard(day int) float64 {
 	total := 0.0
 	for i, first := range e.config.FirstRatingProb {
 		rating := fsrs.Rating(i + 1)
-		memory := e.params.NextState(nil, e.params.RequestRetention, 0, rating).Memory
+		memory := e.model.Step(nil, 0, rating)
 		e.learningSteps().walk(memory, rating, func(memory fsrs.MemoryState, probability, cost float64) {
 			total += float64(first * probability * (cost + float64(e.costFrom(day, e.next(memory)))))
 		})
@@ -326,20 +327,18 @@ func (e *workloadEstimator) existingCard(card *Card) float64 {
 	}
 	day := int(due)
 	elapsed := elapsedDays(card, day)
-	memory := fsrs.MemoryState{Stability: card.Stability, Difficulty: card.Difficulty}
-	next := e.params.NextStates(&memory, e.params.RequestRetention, uint64(elapsed))
-	probability := e.ratingProbabilities(elapsed, card.Stability)
+	next, probability := e.review(memoryOf(card), elapsed)
 	costs := &e.config.StateRatingCosts[reviewCosts]
 
-	lapse := e.lapseKind(next.Again.Memory)
+	lapse := e.lapseKind(next[0])
 	e.relearnNew()
 	total := float64(probability[0] * (costs[0] + float64(e.costAfterLapse(day, lapse))))
-	for i, pass := range [3]fsrs.MemoryState{next.Hard.Memory, next.Good.Memory, next.Easy.Memory} {
+	for i, pass := range next[1:] {
 		total += float64(probability[i+1] * (costs[i+1] + float64(e.costFrom(day, e.next(pass)))))
 	}
 	return total
 }
 
 func (e *workloadEstimator) learningSteps() steps {
-	return steps{e.params, &e.config.StateRatingCosts[learningCosts], &e.config.LearningStepTransitions, e.config.LearningStepCount}
+	return steps{e.model, &e.config.StateRatingCosts[learningCosts], &e.config.LearningStepTransitions, e.config.LearningStepCount}
 }

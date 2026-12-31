@@ -6,9 +6,6 @@ import (
 	"math"
 )
 
-// Weights holds the 21 FSRS v6 weight parameters used by the scheduler.
-type Weights [21]float64
-
 // FSRS6Weights holds the 21 weights of an [FSRS6] model.
 type FSRS6Weights [21]float64
 
@@ -26,14 +23,9 @@ func (w *FSRS6Weights) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// DefaultFSRS6Weights returns the default weights of FSRS-6.
+// DefaultFSRS6Weights returns the default FSRS v6 weight values.
 func DefaultFSRS6Weights() FSRS6Weights {
-	return FSRS6Weights(DefaultWeights())
-}
-
-// DefaultWeights returns the default FSRS v6 weight values.
-func DefaultWeights() Weights {
-	return Weights{
+	return FSRS6Weights{
 		0.212,
 		1.2931,
 		2.3065,
@@ -62,12 +54,12 @@ func DefaultWeights() Weights {
 // W[19] is set to 0.0 (no short-term stability decay in v5) and
 // W[20] is set to 0.5 (v5 used a fixed decay of -0.5).
 // Returns an error if any input parameter is non-finite (NaN or Inf).
-func ConvertV5Weights(v5 [19]float64) (Weights, error) {
+func ConvertV5Weights(v5 [19]float64) (FSRS6Weights, error) {
 	if err := validateFiniteWeights(v5[:]); err != nil {
-		return Weights{}, err
+		return FSRS6Weights{}, err
 	}
 
-	var w Weights
+	var w FSRS6Weights
 	copy(w[:19], v5[:])
 	w[19] = 0.0
 	w[20] = fsrs5DefaultDecay
@@ -88,12 +80,12 @@ func validateFiniteWeights(weights []float64) error {
 // ConvertV45Weights converts FSRS v4.5 [17]float64 weights to v6 [21]float64 weights.
 // Returns an error if any input parameter is non-finite (NaN or Inf), or if the converted
 // weights are non-finite.
-func ConvertV45Weights(v45 [17]float64) (Weights, error) {
+func ConvertV45Weights(v45 [17]float64) (FSRS6Weights, error) {
 	if err := validateFiniteWeights(v45[:]); err != nil {
-		return Weights{}, err
+		return FSRS6Weights{}, err
 	}
 
-	var w Weights
+	var w FSRS6Weights
 	copy(w[:17], v45[:])
 
 	// Convert difficulty parameters matching fsrs-rs model.rs:319-325
@@ -107,16 +99,16 @@ func ConvertV45Weights(v45 [17]float64) (Weights, error) {
 	w[20] = fsrs5DefaultDecay
 
 	if err := validateFiniteWeights(w[:]); err != nil {
-		return Weights{}, err
+		return FSRS6Weights{}, err
 	}
 
 	return w, nil
 }
 
-// MigrateWeights automatically detects the version of the input weights slice based
+// MigrateFSRS6Weights automatically detects the version of the input weights slice based
 // on its length (17, 19, or 21) and converts it to the current FSRS v6 format.
 // Returns an error if the length is invalid or if any weight is non-finite (NaN/Inf).
-func MigrateWeights(weights []float64) (Weights, error) {
+func MigrateFSRS6Weights(weights []float64) (FSRS6Weights, error) {
 	switch len(weights) {
 	case 17:
 		var v45 [17]float64
@@ -128,12 +120,12 @@ func MigrateWeights(weights []float64) (Weights, error) {
 		return ConvertV5Weights(v5)
 	case 21:
 		if err := validateFiniteWeights(weights); err != nil {
-			return Weights{}, err
+			return FSRS6Weights{}, err
 		}
-		var w Weights
+		var w FSRS6Weights
 		copy(w[:], weights)
 		return w, nil
 	default:
-		return Weights{}, ErrInvalidWeightsLength
+		return FSRS6Weights{}, ErrInvalidWeightsLength
 	}
 }

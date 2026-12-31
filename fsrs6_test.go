@@ -169,28 +169,24 @@ func TestFSRS6ConfigJSONRoundTrip(t *testing.T) {
 	}
 }
 
-// Parameters and the model must agree, whichever is used.
-func TestFSRS6MatchesParameters(t *testing.T) {
-	p := NewFSRS(DefaultParam()).Parameters
-	m := defaultFSRS6(t)
+// The scheduler adds no steps, rounding or fuzz to what the model computes.
+func TestNextStatesMatchTheModel(t *testing.T) {
+	s := newScheduler(t, defaultParams())
+	m := s.Model()
 	for _, state := range []*MemoryState{nil, {Stability: 10, Difficulty: 5}} {
 		for _, days := range []uint64{0, 1, 30} {
-			for rating := Again; rating <= Easy; rating++ {
+			next := s.NextStates(state, 0.8, days)
+			for i, got := range []ItemState{next.Again, next.Hard, next.Good, next.Easy} {
+				rating := Rating(i + 1)
 				memory := m.Step(state, float64(days), rating)
 				want := ItemState{Memory: memory, Interval: m.NextInterval(memory, 0.8)}
-				if got := p.NextState(state, 0.8, days, rating); got != want {
+				if got != want {
+					t.Errorf("NextStates(%v, %d days), %v = %+v, want %+v", state, days, rating, got, want)
+				}
+				if got := s.NextState(state, 0.8, days, rating); got != want {
 					t.Errorf("NextState(%v, %d days, %v) = %+v, want %+v", state, days, rating, got, want)
 				}
 			}
-			next := p.NextStates(state, 0.8, days)
-			for i, got := range []ItemState{next.Again, next.Hard, next.Good, next.Easy} {
-				if want := p.NextState(state, 0.8, days, Rating(i+1)); got != want {
-					t.Errorf("NextStates(%v, %d days), rating %d = %+v, want %+v", state, days, i+1, got, want)
-				}
-			}
 		}
-	}
-	if got, want := p.ForgettingCurve(30, 10), m.ForgettingCurve(MemoryState{Stability: 10}, 30); got != want {
-		t.Errorf("ForgettingCurve() = %v, want %v", got, want)
 	}
 }

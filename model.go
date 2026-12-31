@@ -2,7 +2,7 @@ package fsrs
 
 // Model is the memory model of an FSRS version. It predicts how well a card is
 // remembered and how each rating changes that, and knows nothing about due
-// dates, learning steps or fuzz, which belong to the scheduler.
+// dates, learning steps or fuzz, which belong to the [Scheduler].
 //
 // The models of this package are the only implementations: [FSRS6], created
 // with [NewFSRS6]. A Model is immutable and safe for concurrent use.
@@ -31,6 +31,13 @@ type Model interface {
 	// stepAfter is Step for a valid rating and a known probability of recall,
 	// so that previews compute the forgetting curve only once.
 	stepAfter(state *MemoryState, elapsedDays, retrievability float64, rating Rating) MemoryState
+
+	// checkScheduler reports why the model cannot be used with a config.
+	checkScheduler(config *SchedulerConfig) error
+
+	// longTermOnly reports whether the scheduler must skip the learning and
+	// relearning steps and give every review an interval of at least one day.
+	longTermOnly() bool
 }
 
 var _ Model = (*FSRS6)(nil)

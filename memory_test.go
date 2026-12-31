@@ -8,15 +8,15 @@ import (
 )
 
 func TestMemoryStateMatchesScheduler(t *testing.T) {
-	p := DefaultParam()
-	f := NewFSRS(p)
+	p := defaultParams()
+	f := newScheduler(t, p)
 
 	ratings := []Rating{Again, Good, Good, Good, Good, Good}
 	deltaTs := []uint64{0, 0, 1, 3, 8, 21}
 
 	var current *MemoryState
 	for i, rating := range ratings {
-		states := p.NextStates(current, 0.9, deltaTs[i])
+		states := f.NextStates(current, 0.9, deltaTs[i])
 		switch rating {
 		case Again:
 			current = &states.Again.Memory
@@ -52,15 +52,15 @@ func TestMemoryStateMatchesScheduler(t *testing.T) {
 }
 
 func TestMemoryStateAllRatings(t *testing.T) {
-	p := DefaultParam()
-	f := NewFSRS(p)
+	p := defaultParams()
+	f := newScheduler(t, p)
 
 	ratings := []Rating{Again, Hard, Good, Easy, Good, Good}
 	deltaTs := []uint64{0, 0, 1, 3, 8, 21}
 
 	var current *MemoryState
 	for i, rating := range ratings {
-		states := p.NextStates(current, 0.9, deltaTs[i])
+		states := f.NextStates(current, 0.9, deltaTs[i])
 		switch rating {
 		case Again:
 			current = &states.Again.Memory
@@ -103,18 +103,18 @@ func TestMemoryStateAllRatings(t *testing.T) {
 }
 
 func TestMemoryStateLongTerm(t *testing.T) {
-	p := DefaultParam()
-	p.W[17] = 0
-	p.W[18] = 0
-	p.W[19] = 0
-	f := NewFSRS(p)
+	p := defaultParams()
+	p.Weights[17] = 0
+	p.Weights[18] = 0
+	p.Weights[19] = 0
+	f := newScheduler(t, p)
 
 	ratings := []Rating{Again, Good, Good, Good, Good, Good}
 	deltaTs := []uint64{0, 0, 1, 3, 8, 21}
 
 	var current *MemoryState
 	for i, rating := range ratings {
-		states := f.Parameters.NextStates(current, 0.9, deltaTs[i])
+		states := f.NextStates(current, 0.9, deltaTs[i])
 		switch rating {
 		case Again:
 			current = &states.Again.Memory
@@ -143,8 +143,8 @@ func TestMemoryStateLongTerm(t *testing.T) {
 }
 
 func TestHistoricalMemoryStates(t *testing.T) {
-	p := DefaultParam()
-	f := NewFSRS(p)
+	p := defaultParams()
+	f := newScheduler(t, p)
 
 	history := ReviewEntries{
 		{Rating: Again, DeltaT: 0},
@@ -181,7 +181,7 @@ func TestHistoricalMemoryStates(t *testing.T) {
 
 	var current *MemoryState
 	for i, review := range history {
-		ns := p.NextStates(current, 0.9, uint64(review.DeltaT))
+		ns := f.NextStates(current, 0.9, uint64(review.DeltaT))
 		switch review.Rating {
 		case Again:
 			current = &ns.Again.Memory
@@ -202,8 +202,8 @@ func TestHistoricalMemoryStates(t *testing.T) {
 }
 
 func TestHistoricalMemoryStatesWithStartingState(t *testing.T) {
-	p := DefaultParam()
-	f := NewFSRS(p)
+	p := defaultParams()
+	f := newScheduler(t, p)
 
 	starting := &MemoryState{Stability: 5.0, Difficulty: 5.0}
 	history := ReviewEntries{
@@ -227,8 +227,8 @@ func TestHistoricalMemoryStatesWithStartingState(t *testing.T) {
 }
 
 func TestMemoryStateWithStartingState(t *testing.T) {
-	p := DefaultParam()
-	f := NewFSRS(p)
+	p := defaultParams()
+	f := newScheduler(t, p)
 
 	starting := &MemoryState{Stability: 5.0, Difficulty: 5.0}
 	history := ReviewEntries{{Rating: Good, DeltaT: 1}}
@@ -240,7 +240,7 @@ func TestMemoryStateWithStartingState(t *testing.T) {
 		t.Error("results should differ when starting state is provided")
 	}
 
-	ns := p.NextStates(starting, 0.9, 1)
+	ns := f.NextStates(starting, 0.9, 1)
 	expected := ns.Good.Memory
 	if math.Abs(resultWithStart.Stability-expected.Stability) > 1e-10 {
 		t.Errorf("stability mismatch: got %.10f, expected %.10f", resultWithStart.Stability, expected.Stability)
@@ -251,9 +251,9 @@ func TestMemoryStateWithStartingState(t *testing.T) {
 }
 
 func TestMemoryStateMatchesRepeatSchedule(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.EnableShortTerm = false
-	f := NewFSRS(p)
+	f := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -290,7 +290,7 @@ func TestMemoryStateMatchesRepeatSchedule(t *testing.T) {
 }
 
 func TestMemoryStateInvalidInput(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 
 	assertInvalidInput := func(t *testing.T, err error) {
 		t.Helper()
@@ -326,8 +326,8 @@ func TestMemoryStateInvalidInput(t *testing.T) {
 }
 
 func TestMemoryStateSingleReviewFromNew(t *testing.T) {
-	p := DefaultParam()
-	f := NewFSRS(p)
+	p := defaultParams()
+	f := newScheduler(t, p)
 
 	history := ReviewEntries{{Rating: Good, DeltaT: 0}}
 	result, err := f.MemoryState(history, nil)
@@ -335,7 +335,7 @@ func TestMemoryStateSingleReviewFromNew(t *testing.T) {
 		t.Fatalf("MemoryState returned error: %v", err)
 	}
 
-	ns := p.NextStates(nil, 0.9, 0)
+	ns := f.NextStates(nil, 0.9, 0)
 	expected := ns.Good.Memory
 	if math.Abs(result.Stability-expected.Stability) > 1e-10 {
 		t.Errorf("stability mismatch: got %.10f, expected %.10f", result.Stability, expected.Stability)
@@ -346,7 +346,7 @@ func TestMemoryStateSingleReviewFromNew(t *testing.T) {
 }
 
 func TestMemoryStateFromSM2(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 
 	cases := []struct {
 		ease           float64
@@ -362,7 +362,7 @@ func TestMemoryStateFromSM2(t *testing.T) {
 	}
 
 	for i, tc := range cases {
-		result, err := f.MemoryStateFromSM2(tc.ease, tc.interval, tc.retention)
+		result, err := f.Model().MemoryStateFromSM2(tc.ease, tc.interval, tc.retention)
 		if err != nil {
 			t.Errorf("case %d: unexpected error: %v", i, err)
 			continue
@@ -377,12 +377,12 @@ func TestMemoryStateFromSM2(t *testing.T) {
 }
 
 func TestMemoryStateFromSM2E2E(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 
 	ease := 2.0
 	interval := 15.0
 
-	state, err := f.MemoryStateFromSM2(ease, interval, 0.9)
+	state, err := f.Model().MemoryStateFromSM2(ease, interval, 0.9)
 	if err != nil {
 		t.Fatalf("MemoryStateFromSM2 returned error: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestMemoryStateFromSM2E2E(t *testing.T) {
 }
 
 func TestMemoryStateFromSM2InvalidInput(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 
 	cases := []struct {
 		name      string
@@ -419,7 +419,7 @@ func TestMemoryStateFromSM2InvalidInput(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := f.MemoryStateFromSM2(tc.ease, tc.interval, tc.retention)
+			_, err := f.Model().MemoryStateFromSM2(tc.ease, tc.interval, tc.retention)
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -432,7 +432,7 @@ func TestMemoryStateFromSM2InvalidInput(t *testing.T) {
 }
 
 func TestMemoryStateFromSM2Ranges(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 
 	cases := []struct {
 		ease      float64
@@ -447,7 +447,7 @@ func TestMemoryStateFromSM2Ranges(t *testing.T) {
 	}
 
 	for i, tc := range cases {
-		result, err := f.MemoryStateFromSM2(tc.ease, tc.interval, tc.retention)
+		result, err := f.Model().MemoryStateFromSM2(tc.ease, tc.interval, tc.retention)
 		if err != nil {
 			t.Errorf("case %d: unexpected error: %v", i, err)
 			continue
@@ -462,7 +462,7 @@ func TestMemoryStateFromSM2Ranges(t *testing.T) {
 }
 
 func BenchmarkMemoryState(b *testing.B) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(b, defaultParams())
 	history := ReviewEntries{
 		{Rating: Again, DeltaT: 0},
 		{Rating: Good, DeltaT: 1},

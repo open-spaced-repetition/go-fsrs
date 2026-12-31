@@ -7,8 +7,8 @@ import (
 )
 
 func TestRollback(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
 	t.Run("restores card after good review", func(t *testing.T) {
@@ -314,7 +314,7 @@ func TestRollback(t *testing.T) {
 }
 
 func TestRollbackRejectsAnInvalidLoggedState(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	card, err := f.Next(NewCard(), time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), Good)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

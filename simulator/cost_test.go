@@ -28,12 +28,11 @@ func TestAverageCostPerMemorized(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DeckSize = 100
 	cfg.LearnSpan = 90
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	existing := []Card{reviewCard("a", 3, -8, -3), reviewCard("b", 7, -2, 4)}
 
 	// The reference averages the public summaries one seed at a time.
-	atRetention := params
-	atRetention.RequestRetention = retention
+	atRetention := schedulerAt(t, retention)
 	want := 0.0
 	seeds := sampleSize(cfg.LearnSpan)
 	for seed := range uint64(seeds) {
@@ -43,7 +42,7 @@ func TestAverageCostPerMemorized(t *testing.T) {
 	want /= float64(seeds)
 
 	for _, workers := range []int{-1, 0, 1, 2, 7, seeds + 10} {
-		got, err := averageCostPerMemorized(context.Background(), cfg, params, retention, existing, workers)
+		got, err := averageCostPerMemorized(context.Background(), cfg, scheduler, retention, existing, workers)
 		if err != nil {
 			t.Fatalf("%d workers: error = %v", workers, err)
 		}
@@ -72,7 +71,7 @@ func TestAverageCostPerMemorizedErrors(t *testing.T) {
 		{"invalid config", invalid, 0.9, fsrs.ErrCodeInvalidInput},
 		{"invalid retention", DefaultConfig(), 0, fsrs.ErrCodeInvalidRetention},
 	} {
-		got, err := averageCostPerMemorized(context.Background(), tc.cfg, fsrs.DefaultParam(), tc.retention, nil, 4)
+		got, err := averageCostPerMemorized(context.Background(), tc.cfg, defaultScheduler(t), tc.retention, nil, 4)
 		var fsrsErr *fsrs.Error
 		if !errors.As(err, &fsrsErr) || fsrsErr.Code != tc.code {
 			t.Errorf("%s: average = %v, error = %v, want code %v", tc.name, got, err, tc.code)
@@ -83,7 +82,7 @@ func TestAverageCostPerMemorizedErrors(t *testing.T) {
 func TestAverageCostPerMemorizedCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := averageCostPerMemorized(ctx, DefaultConfig(), fsrs.DefaultParam(), 0.9, nil, 4); !errors.Is(err, context.Canceled) {
+	if _, err := averageCostPerMemorized(ctx, DefaultConfig(), defaultScheduler(t), 0.9, nil, 4); !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want %v", err, context.Canceled)
 	}
 }
@@ -107,7 +106,7 @@ func TestAverageCostPerMemorizedStopsOnFailure(t *testing.T) {
 	cfg.LearnSpan = 30
 	cfg.LearnLimit = 0
 	ctx := &countingContext{Context: context.Background()}
-	if _, err := averageCostPerMemorized(ctx, cfg, fsrs.DefaultParam(), 0.9, nil, workers); err == nil {
+	if _, err := averageCostPerMemorized(ctx, cfg, defaultScheduler(t), 0.9, nil, workers); err == nil {
 		t.Fatal("error = nil, want one for a deck that is never studied")
 	}
 	if got, limit := ctx.calls.Load(), int64(workers*cfg.LearnSpan); got > limit {
@@ -133,8 +132,8 @@ func TestSimulationStopsWhenCancelled(t *testing.T) {
 	const days = 10
 	cfg := fixedRatingConfig(20, 50)
 	cfg.LearnLimit = 1
-	params := fsrs.DefaultParam()
-	s := newSimulation(&cfg, &params, func() float64 { return 0 }, nil)
+	scheduler := defaultScheduler(t)
+	s := newSimulation(&cfg, scheduler, func() float64 { return 0 }, nil)
 	if err := s.run(&cancelAfter{Context: context.Background(), limit: days}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want %v", err, context.Canceled)
 	}
@@ -145,8 +144,9 @@ func TestSimulationStopsWhenCancelled(t *testing.T) {
 
 func BenchmarkSimulateSummary(b *testing.B) {
 	b.ReportAllocs()
+	scheduler := defaultScheduler(b)
 	for b.Loop() {
-		if _, err := SimulateSummary(DefaultConfig(), fsrs.DefaultParam(), 1, nil); err != nil {
+		if _, err := SimulateSummary(DefaultConfig(), scheduler, 1, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -154,8 +154,9 @@ func BenchmarkSimulateSummary(b *testing.B) {
 
 func BenchmarkAverageCostPerMemorized(b *testing.B) {
 	b.ReportAllocs()
+	scheduler := defaultScheduler(b)
 	for b.Loop() {
-		if _, err := averageCostPerMemorized(context.Background(), DefaultConfig(), fsrs.DefaultParam(), 0.9, nil, runtime.GOMAXPROCS(0)); err != nil {
+		if _, err := averageCostPerMemorized(context.Background(), DefaultConfig(), scheduler, 0.9, nil, runtime.GOMAXPROCS(0)); err != nil {
 			b.Fatal(err)
 		}
 	}

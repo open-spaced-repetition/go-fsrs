@@ -11,7 +11,7 @@ import (
 // decisions produced during replay and an optional reschedule item that
 // captures any change in due date relative to the original card.
 // Returns an error if a manual review entry is missing required fields.
-func (f *FSRS) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOptions) (RescheduleResult, error) {
+func (s *Scheduler) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOptions) (RescheduleResult, error) {
 	if !isValidState(card.State) {
 		return RescheduleResult{}, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid card state: %d", card.State)}
 	}
@@ -55,12 +55,12 @@ func (f *FSRS) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOpt
 			if !isValidState(state) {
 				return RescheduleResult{}, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid state: %d", state)}
 			}
-			item, err = f.handleManualRating(curCard, state, review.Review, review.Stability, review.Difficulty, review.Due)
+			item, err = s.handleManualRating(curCard, state, review.Review, review.Stability, review.Difficulty, review.Due)
 			if err != nil {
 				return RescheduleResult{}, err
 			}
 		} else {
-			item, err = f.Next(curCard, review.Review, review.Rating)
+			item, err = s.Next(curCard, review.Review, review.Rating)
 			if err != nil {
 				return RescheduleResult{}, err
 			}
@@ -73,7 +73,7 @@ func (f *FSRS) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOpt
 	var rescheduleItem *SchedulingInfo
 	if len(collections) > 0 {
 		var err2 error
-		rescheduleItem, err2 = f.calculateManualRecord(card, opts.Now, collections[len(collections)-1], opts.UpdateMemoryState)
+		rescheduleItem, err2 = s.calculateManualRecord(card, opts.Now, collections[len(collections)-1], opts.UpdateMemoryState)
 		if err2 != nil {
 			return RescheduleResult{}, err2
 		}
@@ -85,7 +85,7 @@ func (f *FSRS) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOpt
 	}, nil
 }
 
-func (f *FSRS) handleManualRating(card Card, state State, reviewed time.Time, stability, difficulty float64, due time.Time) (SchedulingInfo, error) {
+func (s *Scheduler) handleManualRating(card Card, state State, reviewed time.Time, stability, difficulty float64, due time.Time) (SchedulingInfo, error) {
 	if state == New {
 		effectiveDue := reviewed
 		if !due.IsZero() {
@@ -150,7 +150,7 @@ func (f *FSRS) handleManualRating(card Card, state State, reviewed time.Time, st
 	return SchedulingInfo{Card: nextCard, ReviewLog: log}, nil
 }
 
-func (f *FSRS) calculateManualRecord(currentCard Card, now time.Time, lastItem SchedulingInfo, updateMemory bool) (*SchedulingInfo, error) {
+func (s *Scheduler) calculateManualRecord(currentCard Card, now time.Time, lastItem SchedulingInfo, updateMemory bool) (*SchedulingInfo, error) {
 	rescheduleCard := lastItem.Card
 
 	if currentCard.Due.Equal(rescheduleCard.Due) {
@@ -168,7 +168,7 @@ func (f *FSRS) calculateManualRecord(currentCard Card, now time.Time, lastItem S
 		diff = rescheduleCard.Difficulty
 	}
 
-	item, err := f.handleManualRating(curCard, rescheduleCard.State, now, stab, diff, rescheduleCard.Due)
+	item, err := s.handleManualRating(curCard, rescheduleCard.State, now, stab, diff, rescheduleCard.Due)
 	if err != nil {
 		return nil, err
 	}

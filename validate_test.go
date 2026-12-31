@@ -8,7 +8,7 @@ import (
 )
 
 func TestNextInputValidation(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	card := NewCard(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
 	now := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 
@@ -296,7 +296,7 @@ func TestNextInputValidation(t *testing.T) {
 }
 
 func TestRepeatInputValidation(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	card := NewCard(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
 	now := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 
@@ -415,7 +415,7 @@ func TestRepeatInputValidation(t *testing.T) {
 }
 
 func TestRetrievabilityInputValidation(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	now := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 
 	t.Run("New card returns 0 without error", func(t *testing.T) {
@@ -535,7 +535,7 @@ func TestRetrievabilityInputValidation(t *testing.T) {
 }
 
 func TestStabilityBoundaryConsistency(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	now := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 	for _, state := range []State{Learning, Review, Relearning} {
 		t.Run(state.String(), func(t *testing.T) {

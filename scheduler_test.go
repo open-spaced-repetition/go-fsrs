@@ -7,7 +7,7 @@ import (
 )
 
 func BenchmarkBasicSchedulerFullSequence(b *testing.B) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(b, defaultParams())
 	ratings := []Rating{Good, Good, Good, Good, Good, Good, Again, Again, Good, Good, Good, Good, Good}
 	for b.Loop() {
 		card := NewCard()
@@ -25,9 +25,9 @@ func BenchmarkBasicSchedulerFullSequence(b *testing.B) {
 }
 
 func BenchmarkLongTermSchedulerFullSequence(b *testing.B) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.EnableShortTerm = false
-	f := NewFSRS(p)
+	f := newScheduler(b, p)
 	ratings := []Rating{Good, Good, Good, Good, Good, Good, Again, Again, Good, Good, Good, Good, Good}
 	for b.Loop() {
 		card := NewCard()
@@ -45,8 +45,8 @@ func BenchmarkLongTermSchedulerFullSequence(b *testing.B) {
 }
 
 func TestNewStateStepBased(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -89,8 +89,8 @@ func TestNewStateStepBased(t *testing.T) {
 }
 
 func TestLearningStateThresholdBranching(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -131,8 +131,8 @@ func TestLearningStateThresholdBranching(t *testing.T) {
 }
 
 func TestLearningStateEasyConstraintWhenGoodGraduates(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -157,8 +157,8 @@ func TestLearningStateEasyConstraintWhenGoodGraduates(t *testing.T) {
 }
 
 func TestReviewStateAgainAlwaysRelearning(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -206,42 +206,14 @@ func TestReviewStateAgainAlwaysRelearning(t *testing.T) {
 	}
 }
 
-func TestSchedulerReviewInvalidGradeReturnsZero(t *testing.T) {
-	p := DefaultParam()
-	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
-	learning := NewCard(now)
-	learning.State = Learning
-	learning.Stability = 2.5
-	learning.Difficulty = 5
-	learning.LastReview = now.Add(-time.Hour)
-	learning.RemainingSteps = 1
-	schedulers := map[string]*Scheduler{
-		"basic new":      p.NewBasicScheduler(NewCard(now), now),
-		"longterm new":   p.NewLongTermScheduler(NewCard(now), now),
-		"basic learning": p.NewBasicScheduler(learning, now),
-	}
-	for name, s := range schedulers {
-		for _, grade := range []Rating{Manual, Rating(-1), Rating(5), Rating(99)} {
-			if got := s.Review(grade); got != (SchedulingInfo{}) {
-				t.Errorf("%s: Review(%v) = %+v, want zero SchedulingInfo", name, grade, got)
-			}
-		}
-	}
-	for _, grade := range []Rating{Again, Hard, Good, Easy} {
-		if got := p.NewBasicScheduler(NewCard(now), now).Review(grade); got == (SchedulingInfo{}) {
-			t.Errorf("basic new: Review(%v) = zero SchedulingInfo, want non-zero", grade)
-		}
-	}
-}
-
 func TestCustomLearningSteps(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
 	p.LearningSteps = []float64{1, 10, 60}
-	s := p.NewBasicScheduler(card, now)
-	schedulingCards := s.Preview()
+	s := newScheduler(t, p).newReview(card, now)
+	schedulingCards := s.preview()
 
 	againCard := schedulingCards[Again].Card
 	if againCard.State != Learning {
@@ -262,8 +234,8 @@ func TestCustomLearningSteps(t *testing.T) {
 	}
 
 	p.LearningSteps = []float64{}
-	s = p.NewBasicScheduler(card, now)
-	schedulingCards = s.Preview()
+	s = newScheduler(t, p).newReview(card, now)
+	schedulingCards = s.preview()
 	goodCard = schedulingCards[Good].Card
 	if goodCard.State != Review {
 		t.Errorf("Good should graduate with no steps, got=%v", goodCard.State)
@@ -271,8 +243,8 @@ func TestCustomLearningSteps(t *testing.T) {
 }
 
 func TestLearningStateRecallStabilityWhenElapsedDays(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -304,8 +276,8 @@ func TestLearningStateRecallStabilityWhenElapsedDays(t *testing.T) {
 }
 
 func TestLearningStateHardAndEasyWithElapsedDays(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -340,9 +312,9 @@ func TestLearningStateHardAndEasyWithElapsedDays(t *testing.T) {
 }
 
 func TestThreeStepProgression(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.LearningSteps = []float64{1, 10, 60}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -392,9 +364,9 @@ func TestThreeStepProgression(t *testing.T) {
 }
 
 func TestEmptyLearningStepsAllGraduate(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.LearningSteps = []float64{}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -414,9 +386,9 @@ func TestEmptyLearningStepsAllGraduate(t *testing.T) {
 }
 
 func TestGoodAfterAgainAdvancesStep(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.LearningSteps = []float64{1, 10}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -440,21 +412,21 @@ func TestGoodAfterAgainAdvancesStep(t *testing.T) {
 }
 
 func TestNextStateSingle(t *testing.T) {
-	p := DefaultParam()
-	m := p.model()
+	f := newScheduler(t, defaultParams())
+	m := newFSRS6(t, defaultParams())
 
-	item := p.NextState(nil, 0.9, 0, Good)
+	item := f.NextState(nil, 0.9, 0, Good)
 	if item.Memory.Stability != m.initStability(Good) {
 		t.Errorf("NextState new card stability mismatch: got=%v want=%v", item.Memory.Stability, m.initStability(Good))
 	}
 
 	current := &MemoryState{Stability: 5.0, Difficulty: 5.0}
-	item = p.NextState(current, 0.9, 1, Good)
+	item = f.NextState(current, 0.9, 1, Good)
 	if item.Interval < 1 {
 		t.Errorf("NextState interval should be >= 1, got=%v", item.Interval)
 	}
 
-	states := p.NextStates(current, 0.9, 1)
+	states := f.NextStates(current, 0.9, 1)
 	if states.Good != item {
 		t.Errorf("NextState(Good) should equal NextStates.Good")
 	}
@@ -462,7 +434,7 @@ func TestNextStateSingle(t *testing.T) {
 
 func TestReviewLogFields(t *testing.T) {
 	t.Run("zero Due card preserves zero in review log", func(t *testing.T) {
-		fsrs := NewFSRS(DefaultParam())
+		fsrs := newScheduler(t, defaultParams())
 		card := NewCard(time.Time{})
 		now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -487,7 +459,7 @@ func TestReviewLogFields(t *testing.T) {
 	})
 
 	t.Run("default Due card propagates to review log", func(t *testing.T) {
-		fsrs := NewFSRS(DefaultParam())
+		fsrs := newScheduler(t, defaultParams())
 		card := NewCard()
 		cardDue := card.Due
 		now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
@@ -507,7 +479,7 @@ func TestReviewLogFields(t *testing.T) {
 	})
 
 	t.Run("second review log carries previous LastReview", func(t *testing.T) {
-		fsrs := NewFSRS(DefaultParam())
+		fsrs := newScheduler(t, defaultParams())
 		card := NewCard(time.Time{})
 		now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -539,7 +511,7 @@ func TestReviewLogFields(t *testing.T) {
 	})
 
 	t.Run("explicit Due card propagates to review log", func(t *testing.T) {
-		fsrs := NewFSRS(DefaultParam())
+		fsrs := newScheduler(t, defaultParams())
 		specificTime := time.Date(2024, 3, 10, 8, 0, 0, 0, time.UTC)
 		card := NewCard(specificTime)
 		now := time.Date(2024, 3, 10, 12, 0, 0, 0, time.UTC)
@@ -557,9 +529,9 @@ func TestReviewLogFields(t *testing.T) {
 }
 
 func TestReviewStateAgainWithEmptyRelearningSteps(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.RelearningSteps = []float64{}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -598,8 +570,8 @@ func TestReviewStateAgainWithEmptyRelearningSteps(t *testing.T) {
 }
 
 func TestLearningStateRemainingZero(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	card.State = Learning
 	card.Stability = 2.0
@@ -621,9 +593,9 @@ func TestLearningStateRemainingZero(t *testing.T) {
 }
 
 func TestRelearningStepProgression(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.RelearningSteps = []float64{10, 60}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -690,8 +662,8 @@ func TestRelearningStepProgression(t *testing.T) {
 }
 
 func TestReviewStateZeroInterval(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -746,10 +718,10 @@ func TestReviewStateZeroInterval(t *testing.T) {
 }
 
 func TestNextStateElapsedZero(t *testing.T) {
-	p := DefaultParam()
-	m := p.model()
+	f := newScheduler(t, defaultParams())
+	m := newFSRS6(t, defaultParams())
 
-	item := p.NextState(nil, 0.9, 0, Good)
+	item := f.NextState(nil, 0.9, 0, Good)
 	if item.Memory.Stability != m.initStability(Good) {
 		t.Errorf("NextState new card: got stability=%v want=%v", item.Memory.Stability, m.initStability(Good))
 	}
@@ -758,26 +730,26 @@ func TestNextStateElapsedZero(t *testing.T) {
 	}
 
 	current := &MemoryState{Stability: 5.0, Difficulty: 5.0}
-	item = p.NextState(current, 0.9, 0, Good)
+	item = f.NextState(current, 0.9, 0, Good)
 	expectedS := m.shortTermStability(5.0, Good)
 	if math.Abs(item.Memory.Stability-expectedS) > 1e-10 {
 		t.Errorf("NextState elapsed=0: got stability=%v want=%v", item.Memory.Stability, expectedS)
 	}
 
-	itemElapsed := p.NextState(current, 0.9, 1, Good)
+	itemElapsed := f.NextState(current, 0.9, 1, Good)
 	if itemElapsed.Interval < 1 {
 		t.Errorf("NextState elapsed=1: interval should be >= 1, got=%v", itemElapsed.Interval)
 	}
 
-	states := p.NextStates(current, 0.9, 0)
+	states := f.NextStates(current, 0.9, 0)
 	if states.Good != item {
 		t.Errorf("NextState(Good, elapsed=0) should equal NextStates.Good")
 	}
 }
 
 func TestReviewLogAllRatings(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -827,9 +799,9 @@ func TestReviewLogAllRatings(t *testing.T) {
 }
 
 func TestLearningStateHardRemainingStepsInvariant(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.LearningSteps = []float64{1, 10, 60}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -854,9 +826,9 @@ func TestLearningStateHardRemainingStepsInvariant(t *testing.T) {
 }
 
 func TestLearningStateAgainResetsRemainingSteps(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.LearningSteps = []float64{1, 10, 60}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -881,9 +853,9 @@ func TestLearningStateAgainResetsRemainingSteps(t *testing.T) {
 }
 
 func TestDayScaleSteps(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.LearningSteps = []float64{1, 10, 1440}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -930,10 +902,10 @@ func TestDayScaleSteps(t *testing.T) {
 }
 
 func TestDayScaleStepsIgnoreMaximumInterval(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.MaximumInterval = 1
 	p.LearningSteps = []float64{1440, 2880}
-	f := NewFSRS(p)
+	f := newScheduler(t, p)
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
 	log, err := f.Repeat(NewCard(now), now)
@@ -960,10 +932,10 @@ func TestDayScaleStepsIgnoreMaximumInterval(t *testing.T) {
 }
 
 func TestDayScaleRelearningStepsIgnoreMaximumInterval(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.MaximumInterval = 1
 	p.RelearningSteps = []float64{2880}
-	f := NewFSRS(p)
+	f := newScheduler(t, p)
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
 	rec, err := f.Next(normalReviewCard(now), now, Again)
@@ -984,9 +956,9 @@ func TestDayScaleRelearningStepsIgnoreMaximumInterval(t *testing.T) {
 }
 
 func TestDayScaleStepRelearning(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.RelearningSteps = []float64{1440}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
@@ -1024,10 +996,10 @@ func TestDayScaleStepRelearning(t *testing.T) {
 }
 
 func TestHardDayScaleStepNewCard(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.MaximumInterval = 1
 	p.LearningSteps = []float64{2880, 2880}
-	f := NewFSRS(p)
+	f := newScheduler(t, p)
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
 	log, err := f.Repeat(NewCard(now), now)
@@ -1072,9 +1044,9 @@ func TestHardDayScaleStepBoundaries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.LearningSteps = tt.steps
-			f := NewFSRS(p)
+			f := newScheduler(t, p)
 
 			log, err := f.Repeat(NewCard(now), now)
 			if err != nil {
@@ -1104,18 +1076,18 @@ func TestHardDayScaleStepLearningCard(t *testing.T) {
 	tests := []struct {
 		name    string
 		state   State
-		stepsOK func(p *Parameters)
+		stepsOK func(p *testParams)
 	}{
-		{"learning", Learning, func(p *Parameters) { p.LearningSteps = []float64{2880, 2880} }},
-		{"relearning", Relearning, func(p *Parameters) { p.RelearningSteps = []float64{2880, 2880} }},
+		{"learning", Learning, func(p *testParams) { p.LearningSteps = []float64{2880, 2880} }},
+		{"relearning", Relearning, func(p *testParams) { p.RelearningSteps = []float64{2880, 2880} }},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.MaximumInterval = 1
 			tt.stepsOK(&p)
-			f := NewFSRS(p)
+			f := newScheduler(t, p)
 
 			card := NewCard(now)
 			card.State = tt.state

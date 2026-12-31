@@ -1,31 +1,14 @@
 package fsrs
 
-import (
-	"time"
-)
-
+// longTermScheduler has no steps: every review schedules the card at least one
+// day ahead.
 type longTermScheduler struct {
-	*Scheduler
+	*review
 }
 
 var _ implScheduler = longTermScheduler{}
 
-// NewLongTermScheduler creates a Scheduler using the long-term FSRS variant
-// for the given card and reference time. This variant is selected when
-// Parameters.EnableShortTerm is false. Call Preview or Review on the returned
-// Scheduler to obtain scheduling results.
-func (p *Parameters) NewLongTermScheduler(card Card, now time.Time) *Scheduler {
-	return p.newScheduler(card, now, func(s *Scheduler) implScheduler {
-		return longTermScheduler{s}
-	})
-}
-
 func (lts longTermScheduler) newState(grade Rating) SchedulingInfo {
-	exist, ok := lts.next[grade]
-	if ok {
-		return exist
-	}
-
 	lts.current.ScheduledDays = 0
 
 	nextAgain := lts.current
@@ -33,27 +16,15 @@ func (lts longTermScheduler) newState(grade Rating) SchedulingInfo {
 	nextGood := lts.current
 	nextEasy := lts.current
 
-	lts.initDs(&nextAgain, &nextHard, &nextGood, &nextEasy)
-
-	lts.nextInterval(&nextAgain, &nextHard, &nextGood, &nextEasy, 0)
+	lts.updateMemory(&nextAgain, Again)
+	lts.updateMemory(&nextHard, Hard)
+	lts.updateMemory(&nextGood, Good)
+	lts.updateMemory(&nextEasy, Easy)
+	lts.setIntervals(&nextAgain, &nextHard, &nextGood, &nextEasy)
 	setReviewState(&nextAgain, &nextHard, &nextGood, &nextEasy)
 	lts.updateNext(&nextAgain, &nextHard, &nextGood, &nextEasy)
 
 	return lts.next[grade]
-}
-
-func (lts longTermScheduler) initDs(nextAgain, nextHard, nextGood, nextEasy *Card) {
-	nextAgain.Difficulty = constrainDifficulty(lts.model.initDifficulty(Again))
-	nextAgain.Stability = lts.model.initStability(Again)
-
-	nextHard.Difficulty = constrainDifficulty(lts.model.initDifficulty(Hard))
-	nextHard.Stability = lts.model.initStability(Hard)
-
-	nextGood.Difficulty = constrainDifficulty(lts.model.initDifficulty(Good))
-	nextGood.Stability = lts.model.initStability(Good)
-
-	nextEasy.Difficulty = constrainDifficulty(lts.model.initDifficulty(Easy))
-	nextEasy.Stability = lts.model.initStability(Easy)
 }
 
 func (lts longTermScheduler) learningState(grade Rating) SchedulingInfo {
@@ -61,23 +32,16 @@ func (lts longTermScheduler) learningState(grade Rating) SchedulingInfo {
 }
 
 func (lts longTermScheduler) reviewState(grade Rating) SchedulingInfo {
-	exist, ok := lts.next[grade]
-	if ok {
-		return exist
-	}
-
-	elapsedDays := lts.elapsedDays()
-	difficulty := lts.last.Difficulty
-	stability := lts.last.Stability
-	retrievability := lts.model.ForgettingCurve(MemoryState{Stability: stability}, elapsedDays)
-
 	nextAgain := lts.current
 	nextHard := lts.current
 	nextGood := lts.current
 	nextEasy := lts.current
 
-	lts.Scheduler.nextDs(&nextAgain, &nextHard, &nextGood, &nextEasy, difficulty, stability, retrievability)
-	lts.nextInterval(&nextAgain, &nextHard, &nextGood, &nextEasy, elapsedDays)
+	lts.updateMemory(&nextAgain, Again)
+	lts.updateMemory(&nextHard, Hard)
+	lts.updateMemory(&nextGood, Good)
+	lts.updateMemory(&nextEasy, Easy)
+	lts.setIntervals(&nextAgain, &nextHard, &nextGood, &nextEasy)
 	setReviewState(&nextAgain, &nextHard, &nextGood, &nextEasy)
 	nextAgain.Lapses++
 
@@ -85,34 +49,34 @@ func (lts longTermScheduler) reviewState(grade Rating) SchedulingInfo {
 	return lts.next[grade]
 }
 
-func (lts longTermScheduler) nextInterval(nextAgain, nextHard, nextGood, nextEasy *Card, elapsedDays float64) {
-	againInterval := lts.fuzzedInterval(nextAgain.Stability, elapsedDays)
-	hardInterval := lts.fuzzedInterval(nextHard.Stability, elapsedDays)
-	goodInterval := lts.fuzzedInterval(nextGood.Stability, elapsedDays)
-	easyInterval := lts.fuzzedInterval(nextEasy.Stability, elapsedDays)
+func (lts longTermScheduler) setIntervals(nextAgain, nextHard, nextGood, nextEasy *Card) {
+	againInterval := lts.interval(nextAgain)
+	hardInterval := lts.interval(nextHard)
+	goodInterval := lts.interval(nextGood)
+	easyInterval := lts.interval(nextEasy)
 
 	againInterval = min(againInterval, hardInterval)
 	hardInterval = max(hardInterval, againInterval+1)
 	goodInterval = max(goodInterval, hardInterval+1)
 	easyInterval = max(easyInterval, goodInterval+1)
 
-	maximumInterval := lts.parameters.MaximumInterval
+	maximumInterval := lts.config.MaximumInterval
 	againInterval = capInterval(againInterval, maximumInterval)
 	hardInterval = capInterval(hardInterval, maximumInterval)
 	goodInterval = capInterval(goodInterval, maximumInterval)
 	easyInterval = capInterval(easyInterval, maximumInterval)
 
 	nextAgain.ScheduledDays = uint64(againInterval)
-	nextAgain.Due = lts.now.Add(daysToDuration(againInterval, lts.parameters.MaximumInterval))
+	nextAgain.Due = lts.now.Add(daysToDuration(againInterval, lts.config.MaximumInterval))
 
 	nextHard.ScheduledDays = uint64(hardInterval)
-	nextHard.Due = lts.now.Add(daysToDuration(hardInterval, lts.parameters.MaximumInterval))
+	nextHard.Due = lts.now.Add(daysToDuration(hardInterval, lts.config.MaximumInterval))
 
 	nextGood.ScheduledDays = uint64(goodInterval)
-	nextGood.Due = lts.now.Add(daysToDuration(goodInterval, lts.parameters.MaximumInterval))
+	nextGood.Due = lts.now.Add(daysToDuration(goodInterval, lts.config.MaximumInterval))
 
 	nextEasy.ScheduledDays = uint64(easyInterval)
-	nextEasy.Due = lts.now.Add(daysToDuration(easyInterval, lts.parameters.MaximumInterval))
+	nextEasy.Due = lts.now.Add(daysToDuration(easyInterval, lts.config.MaximumInterval))
 }
 
 func setReviewState(nextAgain, nextHard, nextGood, nextEasy *Card) {

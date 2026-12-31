@@ -39,11 +39,11 @@ func TestScheduledDaysRespectMaximumInterval(t *testing.T) {
 			for _, maximumInterval := range []float64{1, 5, 30, 36500} {
 				name := fmt.Sprintf("shortTerm=%v/fuzz=%v/max=%v", shortTerm, fuzz, maximumInterval)
 				t.Run(name, func(t *testing.T) {
-					p := DefaultParam()
+					p := defaultParams()
 					p.EnableShortTerm = shortTerm
 					p.EnableFuzz = fuzz
 					p.MaximumInterval = maximumInterval
-					f := NewFSRS(p)
+					f := newScheduler(t, p)
 
 					log, err := f.Repeat(saturatedReviewCard(now), now)
 					if err != nil {
@@ -121,9 +121,9 @@ func TestScheduledDaysBelowCapUnchanged(t *testing.T) {
 	for _, tt := range tests {
 		name := fmt.Sprintf("shortTerm=%v", tt.shortTerm)
 		t.Run(name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableShortTerm = tt.shortTerm
-			f := NewFSRS(p)
+			f := newScheduler(t, p)
 
 			card := normalReviewCard(now)
 			log, err := f.Repeat(card, now)
@@ -152,10 +152,10 @@ func TestScheduledDaysPartialSaturation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			card := normalReviewCard(now)
 
-			baseParam := DefaultParam()
+			baseParam := defaultParams()
 			baseParam.EnableShortTerm = shortTerm
 			baseParam.MaximumInterval = 36500
-			base, err := NewFSRS(baseParam).Repeat(card, now)
+			base, err := newScheduler(t, baseParam).Repeat(card, now)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -166,10 +166,10 @@ func TestScheduledDaysPartialSaturation(t *testing.T) {
 			}
 
 			maximumInterval := float64(goodBase)
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableShortTerm = shortTerm
 			p.MaximumInterval = maximumInterval
-			log, err := NewFSRS(p).Repeat(card, now)
+			log, err := newScheduler(t, p).Repeat(card, now)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -201,10 +201,10 @@ func TestSubDayMaximumIntervalKeepsReviewFloor(t *testing.T) {
 		for _, maximumInterval := range []float64{0.5, 0.999} {
 			name := fmt.Sprintf("shortTerm=%v/max=%v", shortTerm, maximumInterval)
 			t.Run(name, func(t *testing.T) {
-				p := DefaultParam()
+				p := defaultParams()
 				p.EnableShortTerm = shortTerm
 				p.MaximumInterval = maximumInterval
-				f := NewFSRS(p)
+				f := newScheduler(t, p)
 
 				log, err := f.Repeat(saturatedReviewCard(now), now)
 				if err != nil {
@@ -232,18 +232,18 @@ func TestNewCardScheduledDaysRespectMaximumInterval(t *testing.T) {
 	now := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	// Basic-scheduler New cards graduate through graduateToReview, and
-	// fuzzedInterval already enforces the cap there. The long-term scheduler
+	// review.interval already enforces the cap there. The long-term scheduler
 	// puts New cards through the same monotonic ordering chain as a review,
 	// which is where the post-adjustment cap matters.
 	for _, maximumInterval := range []float64{1, 2.5, 5, 30, 36500} {
 		name := fmt.Sprintf("max=%v", maximumInterval)
 		t.Run(name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableShortTerm = false
 			p.LearningSteps = nil
 			p.RelearningSteps = nil
 			p.MaximumInterval = maximumInterval
-			f := NewFSRS(p)
+			f := newScheduler(t, p)
 
 			log, err := f.Repeat(NewCard(now), now)
 			if err != nil {
@@ -277,10 +277,10 @@ func TestNewCardScheduledDaysRespectMaximumInterval(t *testing.T) {
 	} {
 		name := fmt.Sprintf("shortTerm/max=%v", tc.maximumInterval)
 		t.Run(name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableShortTerm = true
 			p.MaximumInterval = tc.maximumInterval
-			f := NewFSRS(p)
+			f := newScheduler(t, p)
 
 			log, err := f.Repeat(NewCard(now), now)
 			if err != nil {
@@ -308,11 +308,11 @@ func TestFractionalMaximumIntervalSaturated(t *testing.T) {
 			for _, maximumInterval := range []float64{1.5, 2.5} {
 				name := fmt.Sprintf("shortTerm=%v/fuzz=%v/max=%v", shortTerm, fuzz, maximumInterval)
 				t.Run(name, func(t *testing.T) {
-					p := DefaultParam()
+					p := defaultParams()
 					p.EnableShortTerm = shortTerm
 					p.EnableFuzz = fuzz
 					p.MaximumInterval = maximumInterval
-					f := NewFSRS(p)
+					f := newScheduler(t, p)
 
 					log, err := f.Repeat(saturatedReviewCard(now), now)
 					if err != nil {
@@ -368,10 +368,10 @@ func TestFractionalMaximumIntervalPartialSaturation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			card := normalReviewCard(now)
 
-			baseParam := DefaultParam()
+			baseParam := defaultParams()
 			baseParam.EnableShortTerm = shortTerm
 			baseParam.MaximumInterval = 36500
-			base, err := NewFSRS(baseParam).Repeat(card, now)
+			base, err := newScheduler(t, baseParam).Repeat(card, now)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -381,10 +381,10 @@ func TestFractionalMaximumIntervalPartialSaturation(t *testing.T) {
 			}
 
 			maximumInterval := float64(goodBase) + 0.5
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableShortTerm = shortTerm
 			p.MaximumInterval = maximumInterval
-			log, err := NewFSRS(p).Repeat(card, now)
+			log, err := newScheduler(t, p).Repeat(card, now)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -422,11 +422,11 @@ func TestFuzzedReviewOrderingBelowCap(t *testing.T) {
 	for _, shortTerm := range []bool{true, false} {
 		name := fmt.Sprintf("shortTerm=%v", shortTerm)
 		t.Run(name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableShortTerm = shortTerm
 			p.EnableFuzz = true
 			p.MaximumInterval = 36500
-			f := NewFSRS(p)
+			f := newScheduler(t, p)
 
 			// Same-day review: pre-bump Hard/Good intervals collide, so
 			// strict ordering comes solely from the post-fuzz monotonic bumps.
