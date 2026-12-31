@@ -28,7 +28,7 @@ var ErrNoConvergence = errors.New("simulator: the search for the optimal retenti
 // several seeds. It ports optimal_retention from fsrs-rs, which searches with
 // Brent's method.
 //
-// The result is a suggestion to show or to set as Parameters.RequestRetention.
+// The result is a suggestion to show or to set as SchedulerConfig.RequestRetention.
 // go-fsrs does not apply it on its own. It weighs only study time, so it can be
 // lower than the retention a person wants, and it is specific to the config: a
 // different horizon, deck or daily limit can change it.
@@ -39,19 +39,19 @@ var ErrNoConvergence = errors.New("simulator: the search for the optimal retenti
 // cost may keep falling toward that end of the range; 0.95 itself is never
 // returned.
 //
-// The config, the existing cards, which may be nil, and params are used as in
-// Simulate, except that params.RequestRetention is ignored. The config must let
-// at least one card be studied or start with a studied one, and a horizon of at
-// least one day, or the cost has no meaning and an error is returned.
+// The config, the existing cards, which may be nil, and the scheduler are used
+// as in Simulate, except that its RequestRetention is ignored. The config must
+// let at least one card be studied or start with a studied one, and a horizon
+// of at least one day, or the cost has no meaning and an error is returned.
 //
 // Every retention is simulated with the same seeds, so the same arguments
 // always give the same result on a given platform, for any number of CPUs. The
 // simulations run in parallel on up to GOMAXPROCS goroutines. When ctx is
 // cancelled, they stop and the context's error is returned.
-func OptimalRetention(ctx context.Context, config Config, params fsrs.Parameters, existing []Card) (float64, error) {
+func OptimalRetention(ctx context.Context, config Config, scheduler *fsrs.Scheduler, existing []Card) (float64, error) {
 	workers := runtime.GOMAXPROCS(0)
 	return minimize(func(retention float64) (float64, error) {
-		return averageCostPerMemorized(ctx, config, params, retention, existing, workers)
+		return averageCostPerMemorized(ctx, config, scheduler, retention, existing, workers)
 	}, minRetention, maxRetention, maxSearchIterations)
 }
 

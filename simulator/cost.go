@@ -28,7 +28,7 @@ func sampleSize(learnSpan int) int {
 }
 
 // averageCostPerMemorized simulates the deck at the given desired retention,
-// which replaces params.RequestRetention, and returns the study cost in seconds
+// which replaces the one of the scheduler, and returns the study cost in seconds
 // per card memorized on the last day, averaged over sampleSize seeds.
 //
 // Every call uses the same seeds, so two retentions differ by their effect and
@@ -38,8 +38,16 @@ func sampleSize(learnSpan int) int {
 // A run that ends with no memorized cards is an error. It means that the config
 // never lets a card be studied, so no retention is better than another. When
 // ctx is cancelled, the runs stop and its error is returned.
-func averageCostPerMemorized(ctx context.Context, config Config, params fsrs.Parameters, retention float64, existing []Card, workers int) (float64, error) {
-	params.RequestRetention = retention
+func averageCostPerMemorized(ctx context.Context, config Config, scheduler *fsrs.Scheduler, retention float64, existing []Card, workers int) (float64, error) {
+	if err := validateScheduler(scheduler); err != nil {
+		return 0, err
+	}
+	policy := scheduler.Config()
+	policy.RequestRetention = retention
+	scheduler, err := fsrs.NewScheduler(scheduler.Model(), policy)
+	if err != nil {
+		return 0, err
+	}
 	costs := make([]float64, sampleSize(config.LearnSpan))
 
 	var (
@@ -55,7 +63,7 @@ func averageCostPerMemorized(ctx context.Context, config Config, params fsrs.Par
 				if seed >= len(costs) {
 					return
 				}
-				cost, err := costPerMemorized(ctx, config, params, uint64(seed), existing)
+				cost, err := costPerMemorized(ctx, config, scheduler, uint64(seed), existing)
 				if err != nil {
 					// Every failure is common to all seeds, so the
 					// other workers stop on their own.
@@ -80,8 +88,8 @@ func averageCostPerMemorized(ctx context.Context, config Config, params fsrs.Par
 }
 
 // costPerMemorized returns the cost per memorized card of a single run.
-func costPerMemorized(ctx context.Context, config Config, params fsrs.Parameters, seed uint64, existing []Card) (float64, error) {
-	summary, err := summarize(ctx, config, params, seed, existing)
+func costPerMemorized(ctx context.Context, config Config, scheduler *fsrs.Scheduler, seed uint64, existing []Card) (float64, error) {
+	summary, err := summarize(ctx, config, scheduler, seed, existing)
 	if err != nil {
 		return 0, err
 	}

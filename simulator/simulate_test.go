@@ -31,9 +31,9 @@ func fixedRatingConfig(deckSize, learnSpan int) Config {
 	return cfg
 }
 
-func mustSimulate(t *testing.T, cfg Config, params fsrs.Parameters, seed uint64) Result {
+func mustSimulate(t *testing.T, cfg Config, scheduler *fsrs.Scheduler, seed uint64) Result {
 	t.Helper()
-	result, err := Simulate(cfg, params, seed, nil)
+	result, err := Simulate(cfg, scheduler, seed, nil)
 	if err != nil {
 		t.Fatalf("Simulate() error = %v", err)
 	}
@@ -41,8 +41,8 @@ func mustSimulate(t *testing.T, cfg Config, params fsrs.Parameters, seed uint64)
 }
 
 // runScripted runs a simulation whose draws all return the same value.
-func runScripted(cfg Config, params fsrs.Parameters, value float64, existing ...Card) Result {
-	s := newSimulation(&cfg, &params, func() float64 { return value }, existing)
+func runScripted(cfg Config, scheduler *fsrs.Scheduler, value float64, existing ...Card) Result {
+	s := newSimulation(&cfg, scheduler, func() float64 { return value }, existing)
 	s.result.MemorizedCountPerDay = make([]float64, cfg.LearnSpan)
 	if err := s.run(context.Background()); err != nil {
 		panic(err)
@@ -62,13 +62,13 @@ func TestSimulateIsReproducible(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DeckSize = 200
 	cfg.LearnSpan = 90
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 
-	first := mustSimulate(t, cfg, params, 42)
-	if again := mustSimulate(t, cfg, params, 42); !reflect.DeepEqual(first, again) {
+	first := mustSimulate(t, cfg, scheduler, 42)
+	if again := mustSimulate(t, cfg, scheduler, 42); !reflect.DeepEqual(first, again) {
 		t.Error("the same seed gave different results")
 	}
-	if other := mustSimulate(t, cfg, params, 43); reflect.DeepEqual(first, other) {
+	if other := mustSimulate(t, cfg, scheduler, 43); reflect.DeepEqual(first, other) {
 		t.Error("different seeds gave the same result")
 	}
 }
@@ -87,7 +87,7 @@ func TestSimulateZeroDays(t *testing.T) {
 		IntroducedCountPerDay: []uint64{},
 		Cards:                 make([]Card, 3),
 	}
-	if got := mustSimulate(t, cfg, fsrs.DefaultParam(), 1); !reflect.DeepEqual(got, want) {
+	if got := mustSimulate(t, cfg, defaultScheduler(t), 1); !reflect.DeepEqual(got, want) {
 		t.Errorf("Simulate() = %+v, want %+v", got, want)
 	}
 }
@@ -97,10 +97,10 @@ func TestSimulateLongerHorizonKeepsEarlierDays(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DeckSize = 200
 	cfg.LearnSpan = short
-	params := fsrs.DefaultParam()
-	want := mustSimulate(t, cfg, params, 7)
+	scheduler := defaultScheduler(t)
+	want := mustSimulate(t, cfg, scheduler, 7)
 	cfg.LearnSpan = 120
-	got := mustSimulate(t, cfg, params, 7)
+	got := mustSimulate(t, cfg, scheduler, 7)
 
 	if !slices.Equal(got.MemorizedCountPerDay[:short], want.MemorizedCountPerDay) {
 		t.Error("MemorizedCountPerDay changed with a longer horizon")
@@ -127,7 +127,7 @@ func TestSimulateLongerHorizonKeepsEarlierDays(t *testing.T) {
 // for a forgotten one (100 for the review and 1000 to relearn it).
 func TestSimulateFixedRatingTotals(t *testing.T) {
 	const deck, days = 100, 60
-	result := mustSimulate(t, fixedRatingConfig(deck, days), fsrs.DefaultParam(), 3)
+	result := mustSimulate(t, fixedRatingConfig(deck, days), defaultScheduler(t), 3)
 
 	for day := range days {
 		learned, reviewed, correct := result.LearnCountPerDay[day], result.ReviewCountPerDay[day], result.CorrectCountPerDay[day]
@@ -170,7 +170,7 @@ func TestSimulateFixedRatingTotals(t *testing.T) {
 // The expected schedule is built with the core formulas, one review at a time.
 func TestSimulateSchedule(t *testing.T) {
 	const days = 100
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	cfg := fixedRatingConfig(1, days)
 
 	for _, tc := range []struct {
@@ -182,9 +182,9 @@ func TestSimulateSchedule(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recalled := tc.draw == 0
-			state := params.NextState(nil, params.RequestRetention, 0, fsrs.Good)
+			state := scheduler.NextState(nil, 0.9, 0, fsrs.Good)
 			lastDay, reviews := 0, uint64(0)
-			got := runScripted(cfg, params, tc.draw)
+			got := runScripted(cfg, scheduler, tc.draw)
 			for day := range days {
 				due := day == lastDay+int(max(math.Round(state.Interval), 1))
 				if due {
@@ -192,9 +192,9 @@ func TestSimulateSchedule(t *testing.T) {
 					if !recalled {
 						rating = fsrs.Again
 					}
-					state = params.NextState(&state.Memory, params.RequestRetention, uint64(day-lastDay), rating)
+					state = scheduler.NextState(&state.Memory, 0.9, uint64(day-lastDay), rating)
 					if !recalled {
-						state = params.NextState(&state.Memory, params.RequestRetention, 0, fsrs.Good)
+						state = scheduler.NextState(&state.Memory, 0.9, 0, fsrs.Good)
 					}
 					lastDay = day
 					reviews++
@@ -202,7 +202,7 @@ func TestSimulateSchedule(t *testing.T) {
 				if reviewed := got.ReviewCountPerDay[day] == 1; reviewed != due {
 					t.Errorf("day %d: reviewed = %v, want %v", day, reviewed, due)
 				}
-				want := params.ForgettingCurve(float64(day-lastDay), state.Memory.Stability)
+				want := scheduler.Model().ForgettingCurve(state.Memory, float64(day-lastDay))
 				if memorized := got.MemorizedCountPerDay[day]; memorized != want {
 					t.Errorf("day %d: memorized = %v, want %v", day, memorized, want)
 				}
@@ -225,24 +225,25 @@ func TestSimulateSchedule(t *testing.T) {
 func TestSimulateIntervalBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
-		configMax, paramsMax  float64
+		configMax, coreMax    float64
 		retention, wantLatest float64
 	}{
 		{"config cap", 5, 36500, 0.9, 5},
-		{"parameters cap", 36500, 4, 0.9, 4},
+		{"scheduler cap", 36500, 4, 0.9, 4},
 		{"fractional cap rounds down", 5.9, 36500, 0.9, 5},
-		{"parameters cap below one day", 36500, 0.5, 0.9, 1},
+		{"scheduler cap below one day", 36500, 0.5, 0.9, 1},
 		{"retention of 1 gives daily reviews", 36500, 36500, 1, 1},
 		{"tiny retention is still capped", 36500, 36500, 1e-300, 36500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			params := fsrs.DefaultParam()
-			params.MaximumInterval = tc.paramsMax
-			params.RequestRetention = tc.retention
+			scheduler := schedulerWith(t, func(_ *fsrs.FSRS6Config, config *fsrs.SchedulerConfig) {
+				config.MaximumInterval = tc.coreMax
+				config.RequestRetention = tc.retention
+			})
 			cfg := fixedRatingConfig(1, 60)
 			cfg.MaximumInterval = tc.configMax
 			// A draw of 0 always recalls, so the interval reaches its cap.
-			result := runScripted(cfg, params, 0)
+			result := runScripted(cfg, scheduler, 0)
 			card := result.Cards[0]
 			if card.Interval != tc.wantLatest {
 				t.Errorf("final interval = %v, want %v", card.Interval, tc.wantLatest)
@@ -292,13 +293,24 @@ func TestStudyOrder(t *testing.T) {
 }
 
 func TestSimulateRejectsInvalidInput(t *testing.T) {
-	if _, err := Simulate(Config{}, fsrs.DefaultParam(), 1, nil); !errors.Is(err, fsrs.ErrInvalidMaxInterval) {
+	if _, err := Simulate(Config{}, defaultScheduler(t), 1, nil); !errors.Is(err, fsrs.ErrInvalidMaxInterval) {
 		t.Errorf("zero Config: error = %v, want ErrInvalidMaxInterval", err)
 	}
-	params := fsrs.DefaultParam()
-	params.RequestRetention = 0
-	if _, err := Simulate(DefaultConfig(), params, 1, nil); !errors.Is(err, fsrs.ErrInvalidRetention) {
-		t.Errorf("zero RequestRetention: error = %v, want ErrInvalidRetention", err)
+	for name, scheduler := range map[string]*fsrs.Scheduler{"nil": nil, "zero": {}} {
+		_, simulateErr := Simulate(DefaultConfig(), scheduler, 1, nil)
+		_, summaryErr := SimulateSummary(DefaultConfig(), scheduler, 1, nil)
+		_, optimalErr := OptimalRetention(context.Background(), DefaultConfig(), scheduler, nil)
+		_, workloadErr := ExpectedWorkload(DefaultConfig(), scheduler)
+		_, deckErr := ExpectedWorkloadWithExistingCards(DefaultConfig(), scheduler, nil)
+		for function, err := range map[string]error{
+			"Simulate": simulateErr, "SimulateSummary": summaryErr, "OptimalRetention": optimalErr,
+			"ExpectedWorkload": workloadErr, "ExpectedWorkloadWithExistingCards": deckErr,
+		} {
+			var fsrsErr *fsrs.Error
+			if !errors.As(err, &fsrsErr) || fsrsErr.Code != fsrs.ErrCodeInvalidInput {
+				t.Errorf("%s with a %s scheduler: error = %v, want code %v", function, name, err, fsrs.ErrCodeInvalidInput)
+			}
+		}
 	}
 }
 
@@ -307,7 +319,7 @@ func TestSimulateRejectsInvalidInput(t *testing.T) {
 // allows a single rating, so using the wrong one changes the outcome.
 func TestSimulateRatingsAndSteps(t *testing.T) {
 	const again, hard, good, easy = fsrs.Again, fsrs.Hard, fsrs.Good, fsrs.Easy
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	cfg := DefaultConfig()
 	cfg.DeckSize = 1
 	cfg.LearnSpan = 1000
@@ -315,13 +327,13 @@ func TestSimulateRatingsAndSteps(t *testing.T) {
 	cfg.ReviewRatingProb = [3]float64{0.5, 0, 0.5}
 	cfg.LearningStepTransitions = [3][4]float64{{0, 0, 1, 0}, {1, 0, 0, 0}, {0, 0, 1, 0}}
 	cfg.RelearningStepTransitions = [3][4]float64{{0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}}
-	// Unlike the number of steps in params, which must not be used.
+	// Unlike the number of steps in the scheduler, which must not be used.
 	cfg.LearningStepCount = 3
 	cfg.RelearningStepCount = 2
 	cfg.StateRatingCosts = [3][4]float64{{1, 2, 4, 8}, {16, 32, 64, 128}, {256, 512, 1024, 2048}}
 
 	var draws []float64
-	s := newSimulation(&cfg, &params, func() float64 {
+	s := newSimulation(&cfg, scheduler, func() float64 {
 		if len(draws) == 0 {
 			t.Fatal("drew more values than scripted")
 		}
@@ -351,7 +363,7 @@ func TestSimulateRatingsAndSteps(t *testing.T) {
 	} {
 		draws = nil
 		if memory != nil {
-			draws = append(draws, params.ForgettingCurve(float64(elapsed), memory.Stability)+tc.recall)
+			draws = append(draws, scheduler.Model().ForgettingCurve(*memory, float64(elapsed))+tc.recall)
 		}
 		draws = append(draws, tc.draws...)
 		var state fsrs.ItemState
@@ -360,7 +372,7 @@ func TestSimulateRatingsAndSteps(t *testing.T) {
 			if i == 0 {
 				days = uint64(elapsed)
 			}
-			state = params.NextState(memory, params.RequestRetention, days, rating)
+			state = scheduler.NextState(memory, 0.9, days, rating)
 			memory = &state.Memory
 		}
 
@@ -390,38 +402,32 @@ func TestSimulateRatingsAndSteps(t *testing.T) {
 	}
 }
 
-func TestSimulateUsesClippedWeights(t *testing.T) {
+func TestSimulateReachesRetention(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DeckSize = 50
 	cfg.LearnSpan = 60
-	params := fsrs.DefaultParam()
 	// Away from a retention of 0.9, intervals depend on the decay weight.
-	params.RequestRetention = 0.8
-	params.W[20] = 2
-	clipped := fsrs.NewFSRS(params).Parameters
-	if clipped.W[20] == params.W[20] {
-		t.Fatal("W[20] was not clipped, so this test proves nothing")
-	}
-
-	got := mustSimulate(t, cfg, params, 5)
-	if want := mustSimulate(t, cfg, clipped, 5); !reflect.DeepEqual(got, want) {
-		t.Error("out-of-range weights were not clipped")
-	}
+	const retention = 0.8
+	scheduler := schedulerWith(t, func(modelConfig *fsrs.FSRS6Config, config *fsrs.SchedulerConfig) {
+		config.RequestRetention = retention
+		modelConfig.Weights[20] = 0.6
+	})
+	got := mustSimulate(t, cfg, scheduler, 5)
 	// Recall falls to the requested retention within half a day, the rounding
 	// error, of the scheduled interval.
 	const slack = 0.5 + 1e-9
 	for i, card := range got.Cards {
-		before := clipped.ForgettingCurve(max(card.Interval-slack, 0), card.Stability)
-		after := clipped.ForgettingCurve(card.Interval+slack, card.Stability)
-		if after > params.RequestRetention || (card.Interval > 1 && before < params.RequestRetention) {
-			t.Errorf("card %d: interval %v does not reach retention %v", i, card.Interval, params.RequestRetention)
+		before := scheduler.Model().ForgettingCurve(memoryOf(&card), max(card.Interval-slack, 0))
+		after := scheduler.Model().ForgettingCurve(memoryOf(&card), card.Interval+slack)
+		if after > retention || (card.Interval > 1 && before < retention) {
+			t.Errorf("card %d: interval %v does not reach retention %v", i, card.Interval, retention)
 		}
 	}
 }
 
 func TestRunDayStudyOrder(t *testing.T) {
 	cfg := fixedRatingConfig(4, 1)
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	var s *simulation
 	var order []int
 	record := func() {
@@ -431,7 +437,7 @@ func TestRunDayStudyOrder(t *testing.T) {
 			}
 		}
 	}
-	s = newSimulation(&cfg, &params, func() float64 {
+	s = newSimulation(&cfg, scheduler, func() float64 {
 		record()
 		return 0
 	}, nil)
@@ -492,7 +498,7 @@ func TestSimulateDailyLimits(t *testing.T) {
 			cfg := fixedRatingConfig(tc.deck, len(tc.learned))
 			cfg.MaximumInterval = 1
 			tc.mutate(&cfg)
-			got := runScripted(cfg, fsrs.DefaultParam(), 0)
+			got := runScripted(cfg, defaultScheduler(t), 0)
 			if !slices.Equal(got.LearnCountPerDay, tc.learned) {
 				t.Errorf("learned = %v, want %v", got.LearnCountPerDay, tc.learned)
 			}
@@ -515,20 +521,20 @@ func TestSimulateDailyLimits(t *testing.T) {
 
 // Two cards are due on day 2, but only one review fits in a day.
 func TestSimulatePostponedReview(t *testing.T) {
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	cfg := fixedRatingConfig(2, 3)
 	cfg.ReviewLimit = 1
-	first := params.NextState(nil, params.RequestRetention, 0, fsrs.Good).Memory
+	first := scheduler.Model().Step(nil, 0, fsrs.Good)
 
-	waiting := runScripted(cfg, params, 0).Cards[1]
+	waiting := runScripted(cfg, scheduler, 0).Cards[1]
 	want := Card{State: fsrs.Review, Stability: first.Stability, Difficulty: first.Difficulty, LastDate: 0, Interval: 2, Due: 3, Reps: 1}
 	if waiting != want {
 		t.Errorf("postponed card = %+v, want %+v", waiting, want)
 	}
 
 	cfg.LearnSpan = 4
-	reviewed := runScripted(cfg, params, 0).Cards[1]
-	memory := params.NextState(&first, params.RequestRetention, 3, fsrs.Good).Memory
+	reviewed := runScripted(cfg, scheduler, 0).Cards[1]
+	memory := scheduler.Model().Step(&first, 3, fsrs.Good)
 	if got := (fsrs.MemoryState{Stability: reviewed.Stability, Difficulty: reviewed.Difficulty}); got != memory || reviewed.LastDate != 3 {
 		t.Errorf("reviewed on day %v with memory %+v, want day 3 with %+v", reviewed.LastDate, got, memory)
 	}
@@ -536,7 +542,7 @@ func TestSimulatePostponedReview(t *testing.T) {
 
 // Every review is forgotten and every interval is one day.
 func TestSimulateSuspendAfterLapses(t *testing.T) {
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	for _, tc := range []struct {
 		name     string
 		limit    int
@@ -550,7 +556,7 @@ func TestSimulateSuspendAfterLapses(t *testing.T) {
 			cfg := fixedRatingConfig(2, len(tc.reviewed))
 			cfg.MaximumInterval = 1
 			cfg.SuspendAfterLapses = tc.limit
-			got := runScripted(cfg, params, math.Nextafter(1, 0))
+			got := runScripted(cfg, scheduler, math.Nextafter(1, 0))
 			if !slices.Equal(got.ReviewCountPerDay, tc.reviewed) {
 				t.Errorf("reviewed = %v, want %v", got.ReviewCountPerDay, tc.reviewed)
 			}
@@ -559,7 +565,7 @@ func TestSimulateSuspendAfterLapses(t *testing.T) {
 				if card.Lapses != tc.lapses {
 					t.Errorf("card %d: lapses = %d, want %d", i, card.Lapses, tc.lapses)
 				}
-				want += params.ForgettingCurve(float64(cfg.LearnSpan-1)-card.LastDate, card.Stability)
+				want += scheduler.Model().ForgettingCurve(memoryOf(&card), float64(cfg.LearnSpan-1)-card.LastDate)
 			}
 			if memorized := got.MemorizedCountPerDay[cfg.LearnSpan-1]; memorized != want {
 				t.Errorf("final memorized = %v, want %v", memorized, want)
@@ -583,7 +589,7 @@ func TestSimulateDueOfRemainingNewCards(t *testing.T) {
 			cfg := fixedRatingConfig(7, 2)
 			tc.mutate(&cfg)
 			var got []float64
-			for _, card := range runScripted(cfg, fsrs.DefaultParam(), 0).Cards {
+			for _, card := range runScripted(cfg, defaultScheduler(t), 0).Cards {
 				if card.State == fsrs.New {
 					got = append(got, card.Due)
 				}
@@ -595,9 +601,9 @@ func TestSimulateDueOfRemainingNewCards(t *testing.T) {
 	}
 }
 
-func mustSummarize(t *testing.T, cfg Config, params fsrs.Parameters, seed uint64, existing []Card) SummaryResult {
+func mustSummarize(t *testing.T, cfg Config, scheduler *fsrs.Scheduler, seed uint64, existing []Card) SummaryResult {
 	t.Helper()
-	summary, err := SimulateSummary(cfg, params, seed, existing)
+	summary, err := SimulateSummary(cfg, scheduler, seed, existing)
 	if err != nil {
 		t.Fatalf("SimulateSummary() error = %v", err)
 	}
@@ -609,7 +615,7 @@ func reviewCard(id string, difficulty, lastDate, due float64) Card {
 }
 
 func TestSimulateExistingCards(t *testing.T) {
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	learning := reviewCard("learning", 5, -1, 1)
 	learning.State = fsrs.Learning
 	relearning := reviewCard("relearning", 5, -4, 1)
@@ -626,7 +632,7 @@ func TestSimulateExistingCards(t *testing.T) {
 	cfg := fixedRatingConfig(7, 3)
 	cfg.LearnLimit = 1
 
-	got := runScripted(cfg, params, 0, existing...)
+	got := runScripted(cfg, scheduler, 0, existing...)
 	if !slices.Equal(existing, before) {
 		t.Errorf("existing cards were modified: %+v", existing)
 	}
@@ -663,7 +669,7 @@ func TestSimulateExistingCards(t *testing.T) {
 			continue
 		}
 		start := fsrs.MemoryState{Stability: 5, Difficulty: 5}
-		memory := params.NextState(&start, params.RequestRetention, want.elapsed, fsrs.Good).Memory
+		memory := scheduler.Model().Step(&start, float64(want.elapsed), fsrs.Good)
 		if state := (fsrs.MemoryState{Stability: card.Stability, Difficulty: card.Difficulty}); state != memory {
 			t.Errorf("%s: memory = %+v, want %+v", want.id, state, memory)
 		}
@@ -674,14 +680,14 @@ func TestSimulateOverdueCardsHaveNoPriority(t *testing.T) {
 	cfg := fixedRatingConfig(2, 1)
 	cfg.ReviewLimit = 1
 	existing := []Card{reviewCard("overdue", 8, -20, -15), reviewCard("due today", 3, -5, 0)}
-	got := runScripted(cfg, fsrs.DefaultParam(), 0, existing...)
+	got := runScripted(cfg, defaultScheduler(t), 0, existing...)
 	if got.Cards[0].Due != 1 || got.Cards[0].Reps != 4 || got.Cards[1].LastDate != 0 {
 		t.Errorf("cards = %+v, want the easier card studied and the overdue one postponed", got.Cards)
 	}
 }
 
 func TestSimulateExistingCardsWithoutStudy(t *testing.T) {
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	cfg := fixedRatingConfig(5, 2)
 	cfg.LearnLimit = 0
 	cfg.SuspendAfterLapses = 1
@@ -698,7 +704,7 @@ func TestSimulateExistingCardsWithoutStudy(t *testing.T) {
 	existing[2].State = fsrs.Learning
 	existing[3].State = fsrs.Relearning
 
-	got := runScripted(cfg, params, 0, existing...)
+	got := runScripted(cfg, scheduler, 0, existing...)
 	if !slices.Equal(got.Cards[:4], existing) {
 		t.Errorf("cards = %+v, want them unchanged", got.Cards[:4])
 	}
@@ -709,7 +715,7 @@ func TestSimulateExistingCardsWithoutStudy(t *testing.T) {
 		want := 0.0
 		// Fractional dates count as whole days since the last review.
 		for _, elapsed := range []int{20, 1, 1, 3} {
-			want += params.ForgettingCurve(float64(elapsed+day), 5)
+			want += scheduler.Model().ForgettingCurve(fsrs.MemoryState{Stability: 5}, float64(elapsed+day))
 		}
 		if memorized != want {
 			t.Errorf("day %d: memorized = %v, want %v", day, memorized, want)
@@ -721,7 +727,7 @@ func TestSimulateDueOfRemainingNewCardsAmongExisting(t *testing.T) {
 	cfg := fixedRatingConfig(5, 1)
 	cfg.LearnLimit = 1
 	existing := []Card{reviewCard("review", 5, -1, 9), {ID: "a"}, {ID: "b"}, reviewCard("review", 5, -1, 9)}
-	got := runScripted(cfg, fsrs.DefaultParam(), 0, existing...)
+	got := runScripted(cfg, defaultScheduler(t), 0, existing...)
 	if got.Cards[1].State != fsrs.Review || got.Cards[2].State != fsrs.New || got.Cards[2].Due != 1 || got.Cards[4].Due != 2 {
 		t.Errorf("cards = %+v, want card 1 learned, card 2 due on day 1 and card 4 on day 2", got.Cards)
 	}
@@ -729,23 +735,23 @@ func TestSimulateDueOfRemainingNewCardsAmongExisting(t *testing.T) {
 
 func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 	cfg := fixedRatingConfig(2, 1)
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	valid := reviewCard("valid", 5, -1, 1)
-	if _, err := Simulate(cfg, params, 1, []Card{valid, valid}); err != nil {
+	if _, err := Simulate(cfg, scheduler, 1, []Card{valid, valid}); err != nil {
 		t.Errorf("as many existing cards as DeckSize: error = %v, want nil", err)
 	}
 	lowest, highest := valid, valid
 	lowest.State, lowest.Stability, lowest.Difficulty = fsrs.Learning, fsrs.SMin, fsrs.DMin
 	highest.State, highest.Stability, highest.Difficulty = fsrs.Relearning, fsrs.SMax, fsrs.DMax
 	lowest.LastDate = -0.25
-	if _, err := Simulate(cfg, params, 1, []Card{lowest, highest}); err != nil {
+	if _, err := Simulate(cfg, scheduler, 1, []Card{lowest, highest}); err != nil {
 		t.Errorf("values at the exact bounds: error = %v, want nil", err)
 	}
 
 	reject := func(name, message string, existing []Card) {
 		t.Helper()
-		_, err := Simulate(cfg, params, 1, existing)
-		_, summaryErr := SimulateSummary(cfg, params, 1, existing)
+		_, err := Simulate(cfg, scheduler, 1, existing)
+		_, summaryErr := SimulateSummary(cfg, scheduler, 1, existing)
 		for _, err := range []error{err, summaryErr} {
 			var ferr *fsrs.Error
 			if !errors.As(err, &ferr) || ferr.Code != fsrs.ErrCodeInvalidInput || !strings.Contains(ferr.Message, message) {
@@ -781,7 +787,7 @@ func TestSimulateRejectsInvalidExistingCards(t *testing.T) {
 }
 
 func TestSimulateSummaryMatchesResult(t *testing.T) {
-	params := fsrs.DefaultParam()
+	scheduler := defaultScheduler(t)
 	existing := []Card{reviewCard("a", 3, -8, -3), {ID: "b"}, reviewCard("c", 7, -2.5, 4)}
 	limited := DefaultConfig()
 	limited.DeckSize = 300
@@ -805,7 +811,7 @@ func TestSimulateSummaryMatchesResult(t *testing.T) {
 		{"one day", oneDay, existing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := Simulate(tc.cfg, params, 9, tc.existing)
+			result, err := Simulate(tc.cfg, scheduler, 9, tc.existing)
 			if err != nil {
 				t.Fatalf("Simulate() error = %v", err)
 			}
@@ -820,7 +826,7 @@ func TestSimulateSummaryMatchesResult(t *testing.T) {
 			if days := len(result.MemorizedCountPerDay); days > 0 {
 				want.Memorized = result.MemorizedCountPerDay[days-1]
 			}
-			if got := mustSummarize(t, tc.cfg, params, 9, tc.existing); !reflect.DeepEqual(got, want) {
+			if got := mustSummarize(t, tc.cfg, scheduler, 9, tc.existing); !reflect.DeepEqual(got, want) {
 				t.Errorf("summary = %+v, want %+v", got, want)
 			}
 		})
@@ -833,7 +839,7 @@ func TestSimulateDoesNotModifyExistingCards(t *testing.T) {
 	array := []Card{reviewCard("a", 5, -5, 0), reviewCard("b", 5, -5, 0), {ID: "outside the slice"}}
 	before := slices.Clone(array)
 	for _, deck := range []int{2, 3} {
-		if _, err := Simulate(fixedRatingConfig(deck, 5), fsrs.DefaultParam(), 1, array[:2]); err != nil {
+		if _, err := Simulate(fixedRatingConfig(deck, 5), defaultScheduler(t), 1, array[:2]); err != nil {
 			t.Fatalf("Simulate() error = %v", err)
 		}
 		if !slices.Equal(array, before) {
@@ -886,7 +892,7 @@ func TestSimulateSummaryMatchesFSRSRSAverages(t *testing.T) {
 			t.Parallel()
 			var reviews, learned, cost, memorized float64
 			for seed := range uint64(seeds) {
-				got := mustSummarize(t, tc.cfg, fsrs.DefaultParam(), seed, tc.existing)
+				got := mustSummarize(t, tc.cfg, defaultScheduler(t), seed, tc.existing)
 				reviews += float64(got.ReviewCount) / seeds
 				learned += float64(got.LearnCount) / seeds
 				cost += got.Cost / seeds
