@@ -232,7 +232,7 @@ func TestNewCardScheduledDaysRespectMaximumInterval(t *testing.T) {
 	now := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	// Basic-scheduler New cards graduate through graduateToReview, and
-	// nextInterval already enforces the cap there. The long-term scheduler
+	// fuzzedInterval already enforces the cap there. The long-term scheduler
 	// puts New cards through the same monotonic ordering chain as a review,
 	// which is where the post-adjustment cap matters.
 	for _, maximumInterval := range []float64{1, 2.5, 5, 30, 36500} {

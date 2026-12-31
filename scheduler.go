@@ -2,6 +2,7 @@ package fsrs
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -9,6 +10,7 @@ import (
 // It is created by [Parameters.NewBasicScheduler] or [Parameters.NewLongTermScheduler].
 type Scheduler struct {
 	parameters *Parameters
+	model      FSRS6
 
 	last    Card
 	current Card
@@ -69,7 +71,8 @@ func (s *Scheduler) initSeed() {
 // It gives the same result as [Parameters.ApplyFuzz], but seeds the generator
 // at most once per review.
 func (s *Scheduler) fuzzedInterval(stability, elapsedDays float64) float64 {
-	interval := s.parameters.nextInterval(stability)
+	raw := s.model.NextInterval(MemoryState{Stability: stability}, s.parameters.RequestRetention)
+	interval := capInterval(math.Round(raw), s.parameters.MaximumInterval)
 	if !s.parameters.EnableFuzz || interval < minFuzzInterval {
 		return interval
 	}
@@ -101,6 +104,7 @@ func (p *Parameters) newScheduler(card Card, now time.Time, newImpl func(s *Sche
 
 	s := &Scheduler{
 		parameters: &localParams,
+		model:      localParams.model(),
 		next:       make(RecordLog),
 		last:       card,
 		current:    card,
@@ -126,17 +130,17 @@ func (p *Parameters) scheduler(card Card, now time.Time) *Scheduler {
 }
 
 func (s *Scheduler) nextDs(nextAgain, nextHard, nextGood, nextEasy *Card, difficulty, stability, retrievability float64) {
-	nextAgain.Difficulty = s.parameters.nextDifficulty(difficulty, Again)
-	nextAgain.Stability = s.parameters.nextForgetStability(difficulty, stability, retrievability)
+	nextAgain.Difficulty = s.model.nextDifficulty(difficulty, Again)
+	nextAgain.Stability = s.model.nextForgetStability(difficulty, stability, retrievability)
 
-	nextHard.Difficulty = s.parameters.nextDifficulty(difficulty, Hard)
-	nextHard.Stability = s.parameters.nextRecallStability(difficulty, stability, retrievability, Hard)
+	nextHard.Difficulty = s.model.nextDifficulty(difficulty, Hard)
+	nextHard.Stability = s.model.nextRecallStability(difficulty, stability, retrievability, Hard)
 
-	nextGood.Difficulty = s.parameters.nextDifficulty(difficulty, Good)
-	nextGood.Stability = s.parameters.nextRecallStability(difficulty, stability, retrievability, Good)
+	nextGood.Difficulty = s.model.nextDifficulty(difficulty, Good)
+	nextGood.Stability = s.model.nextRecallStability(difficulty, stability, retrievability, Good)
 
-	nextEasy.Difficulty = s.parameters.nextDifficulty(difficulty, Easy)
-	nextEasy.Stability = s.parameters.nextRecallStability(difficulty, stability, retrievability, Easy)
+	nextEasy.Difficulty = s.model.nextDifficulty(difficulty, Easy)
+	nextEasy.Stability = s.model.nextRecallStability(difficulty, stability, retrievability, Easy)
 }
 
 func (s *Scheduler) elapsedDays() float64 {

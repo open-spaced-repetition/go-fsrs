@@ -75,14 +75,9 @@ func DefaultParam() Parameters {
 // MaximumInterval is in (0, 36500], and LearningSteps/RelearningSteps
 // contain only finite non-negative values.
 func (p *Parameters) Validate() error {
-	for i, w := range p.W {
-		if math.IsNaN(w) || math.IsInf(w, 0) {
-			return &Error{Code: ErrCodeInvalidWeightsValue, Message: fmt.Sprintf("fsrs: invalid weight W[%d]: must be finite", i)}
-		}
-	}
-
-	if p.W[20] <= 0 {
-		return &Error{Code: ErrCodeInvalidDecay, Message: fmt.Sprintf("fsrs: invalid weight W[20]: must be > 0, got %v", p.W[20])}
+	config := p.modelConfig()
+	if err := config.Validate(); err != nil {
+		return err
 	}
 
 	if math.IsNaN(p.RequestRetention) || math.IsInf(p.RequestRetention, 0) ||
@@ -110,65 +105,32 @@ func (p *Parameters) Validate() error {
 	return nil
 }
 
-func clamp(v, lo, hi float64) float64 {
-	return math.Max(lo, math.Min(v, hi))
+// model returns the memory model of the parameters. Unlike [NewFSRS6], it uses
+// the weights as they are, apart from the fallback for an invalid decay.
+func (p *Parameters) model() FSRS6 {
+	decay, factor := p.decayAndFactor()
+	return FSRS6{config: p.modelConfig(), decay: decay, factor: factor}
+}
+
+func (p *Parameters) modelConfig() FSRS6Config {
+	return FSRS6Config{
+		Weights:            FSRS6Weights(p.W),
+		EnableShortTerm:    p.EnableShortTerm,
+		NumRelearningSteps: len(p.RelearningSteps),
+	}
 }
 
 func clipParameters(p *Parameters) {
-	const initSMax = 100.0
-	const initSMin = 0.001
-
-	w17W18Ceiling := 2.0
-	numRelearning := len(p.RelearningSteps)
-	if numRelearning > 1 {
-		w11 := clamp(p.W[11], 0.001, 5.0)
-		w13 := clamp(p.W[13], 0.001, 0.9)
-		w14 := clamp(p.W[14], 0.0, 4.0)
-		value := -(math.Log(w11) +
-			math.Log(math.Pow(2.0, w13)-1.0) +
-			w14*0.3) /
-			float64(numRelearning)
-		w17W18Ceiling = clamp(math.Sqrt(math.Max(value, 0)), 0.01, 2.0)
-	}
-
-	w19Min := 0.0
-	if p.EnableShortTerm {
-		w19Min = 0.01
-	}
-
-	clampRanges := [21][2]float64{
-		{initSMin, initSMax}, {initSMin, initSMax}, {initSMin, initSMax}, {initSMin, initSMax},
-		{1.0, 10.0},
-		{0.001, 4.0}, {0.001, 4.0},
-		{0.001, 0.75},
-		{0.0, 4.5},
-		{0.0, 0.8},
-		{0.001, 3.5},
-		{0.001, 5.0},
-		{0.001, 0.25},
-		{0.001, 0.9},
-		{0.0, 4.0},
-		{0.0, 1.0},
-		{1.0, 6.0},
-		{0.0, w17W18Ceiling}, {0.0, w17W18Ceiling},
-		{w19Min, 0.8},
-		{0.1, 0.8},
-	}
-
-	for i := range p.W {
-		p.W[i] = clamp(p.W[i], clampRanges[i][0], clampRanges[i][1])
-	}
+	config := p.modelConfig()
+	config.clip()
+	p.W = Weights(config.Weights)
 }
 
 // ForgettingCurve computes the retrievability (probability of recall) given
 // the elapsed days since the last review and the card's stability.
 func (p *Parameters) ForgettingCurve(elapsedDays float64, stability float64) float64 {
-	decay, factor := p.decayAndFactor()
-	return forgettingCurve(elapsedDays, stability, decay, factor)
-}
-
-func forgettingCurve(elapsedDays, stability, decay, factor float64) float64 {
-	return math.Pow(1+factor*elapsedDays/constrainStability(stability), decay)
+	m := p.model()
+	return m.ForgettingCurve(MemoryState{Stability: stability}, elapsedDays)
 }
 
 // NextState computes the resulting memory state and interval for a single rating.
@@ -177,48 +139,25 @@ func (p *Parameters) NextState(current *MemoryState, desiredRetention float64, d
 	if grade < Again || grade > Easy {
 		return ItemState{}
 	}
-	decay, factor := p.decayAndFactor()
-	return p.nextStateInner(current, desiredRetention, float64(daysElapsed), grade, decay, factor)
+	m := p.model()
+	return m.itemState(m.Step(current, float64(daysElapsed), grade), desiredRetention)
 }
 
 // NextStates computes the resulting memory state and interval for all four
 // ratings (Again, Hard, Good, Easy).
 func (p *Parameters) NextStates(current *MemoryState, desiredRetention float64, daysElapsed uint64) NextStates {
-	decay, factor := p.decayAndFactor()
+	m := p.model()
 	elapsed := float64(daysElapsed)
-	return NextStates{
-		Again: p.nextStateInner(current, desiredRetention, elapsed, Again, decay, factor),
-		Hard:  p.nextStateInner(current, desiredRetention, elapsed, Hard, decay, factor),
-		Good:  p.nextStateInner(current, desiredRetention, elapsed, Good, decay, factor),
-		Easy:  p.nextStateInner(current, desiredRetention, elapsed, Easy, decay, factor),
+	retrievability := 0.0
+	if !isNewMemory(current) {
+		retrievability = m.ForgettingCurve(*current, elapsed)
 	}
+	next := func(grade Rating) ItemState {
+		return m.itemState(m.stepAfter(current, elapsed, retrievability, grade), desiredRetention)
+	}
+	return NextStates{Again: next(Again), Hard: next(Hard), Good: next(Good), Easy: next(Easy)}
 }
 
-func (p *Parameters) nextStateInner(current *MemoryState, desiredRetention, elapsed float64, grade Rating, decay, factor float64) ItemState {
-	var newS, newD float64
-
-	if current == nil || current.Stability == 0 {
-		newS = p.initStability(grade)
-		newD = constrainDifficulty(p.initDifficulty(grade))
-	} else {
-		newD = p.nextDifficulty(current.Difficulty, grade)
-		if elapsed == 0 && p.EnableShortTerm {
-			newS = p.shortTermStability(current.Stability, grade)
-		} else {
-			retrievability := forgettingCurve(elapsed, current.Stability, decay, factor)
-			if grade == Again {
-				newS = p.nextForgetStability(current.Difficulty, current.Stability, retrievability)
-			} else {
-				newS = p.nextRecallStability(current.Difficulty, current.Stability, retrievability, grade)
-			}
-		}
-	}
-
-	newS = constrainStability(newS)
-	interval := stabilityToInterval(newS, decay, factor, desiredRetention)
-
-	return ItemState{
-		Memory:   MemoryState{Stability: newS, Difficulty: newD},
-		Interval: interval,
-	}
+func (m *FSRS6) itemState(memory MemoryState, desiredRetention float64) ItemState {
+	return ItemState{Memory: memory, Interval: m.NextInterval(memory, desiredRetention)}
 }

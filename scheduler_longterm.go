@@ -43,17 +43,17 @@ func (lts longTermScheduler) newState(grade Rating) SchedulingInfo {
 }
 
 func (lts longTermScheduler) initDs(nextAgain, nextHard, nextGood, nextEasy *Card) {
-	nextAgain.Difficulty = constrainDifficulty(lts.parameters.initDifficulty(Again))
-	nextAgain.Stability = lts.parameters.initStability(Again)
+	nextAgain.Difficulty = constrainDifficulty(lts.model.initDifficulty(Again))
+	nextAgain.Stability = lts.model.initStability(Again)
 
-	nextHard.Difficulty = constrainDifficulty(lts.parameters.initDifficulty(Hard))
-	nextHard.Stability = lts.parameters.initStability(Hard)
+	nextHard.Difficulty = constrainDifficulty(lts.model.initDifficulty(Hard))
+	nextHard.Stability = lts.model.initStability(Hard)
 
-	nextGood.Difficulty = constrainDifficulty(lts.parameters.initDifficulty(Good))
-	nextGood.Stability = lts.parameters.initStability(Good)
+	nextGood.Difficulty = constrainDifficulty(lts.model.initDifficulty(Good))
+	nextGood.Stability = lts.model.initStability(Good)
 
-	nextEasy.Difficulty = constrainDifficulty(lts.parameters.initDifficulty(Easy))
-	nextEasy.Stability = lts.parameters.initStability(Easy)
+	nextEasy.Difficulty = constrainDifficulty(lts.model.initDifficulty(Easy))
+	nextEasy.Stability = lts.model.initStability(Easy)
 }
 
 func (lts longTermScheduler) learningState(grade Rating) SchedulingInfo {
@@ -69,7 +69,7 @@ func (lts longTermScheduler) reviewState(grade Rating) SchedulingInfo {
 	elapsedDays := lts.elapsedDays()
 	difficulty := lts.last.Difficulty
 	stability := lts.last.Stability
-	retrievability := lts.parameters.ForgettingCurve(elapsedDays, stability)
+	retrievability := lts.model.ForgettingCurve(MemoryState{Stability: stability}, elapsedDays)
 
 	nextAgain := lts.current
 	nextHard := lts.current

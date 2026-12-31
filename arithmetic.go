@@ -53,90 +53,71 @@ func (p *Parameters) decayAndFactor() (float64, float64) {
 	return decay, factor
 }
 
-func (p *Parameters) initStability(r Rating) float64 {
-	return min(max(p.W[r-1], 0.1), SMax)
+func (m *FSRS6) initStability(r Rating) float64 {
+	return min(max(m.config.Weights[r-1], 0.1), SMax)
 }
 
-func (p *Parameters) initDifficulty(r Rating) float64 {
-	return p.W[4] - math.Exp(p.W[5]*float64(r-1)) + 1
+func (m *FSRS6) initDifficulty(r Rating) float64 {
+	return m.config.Weights[4] - math.Exp(m.config.Weights[5]*float64(r-1)) + 1
 }
 
-func stabilityToInterval(s, decay, factor, retention float64) float64 {
-	return s / factor * (math.Pow(retention, 1/decay) - 1)
-}
-
-// nextInterval returns the interval in whole days, before any fuzz.
-func (p *Parameters) nextInterval(s float64) float64 {
-	decay, factor := p.decayAndFactor()
-	s = constrainStability(s)
-	newInterval := stabilityToInterval(s, decay, factor, p.RequestRetention)
-	return max(min(math.Round(newInterval), p.MaximumInterval), 1)
-}
-
-func (p *Parameters) nextIntervalRaw(s float64) float64 {
-	decay, factor := p.decayAndFactor()
-	s = constrainStability(s)
-	return stabilityToInterval(s, decay, factor, p.RequestRetention)
-}
-
-// capInterval limits a computed interval to the configured maximum. It is
-// applied after the schedulers' monotonic Hard/Good/Easy adjustments, which
-// can otherwise push an interval past MaximumInterval. The one-day floor
-// mirrors nextInterval, so a sub-day MaximumInterval cannot turn a Review
-// outcome into ScheduledDays 0.
+// capInterval limits a computed interval to the configured maximum. It is also
+// applied after the schedulers' monotonic Hard/Good/Easy adjustments, which can
+// otherwise push an interval past MaximumInterval. The one-day floor keeps a
+// sub-day MaximumInterval from turning a Review outcome into ScheduledDays 0.
 func capInterval(interval, maximumInterval float64) float64 {
 	return max(min(interval, maximumInterval), 1)
 }
 
-func (p *Parameters) nextDifficulty(d float64, r Rating) float64 {
-	deltaD := -p.W[6] * float64(r-3)
+func (m *FSRS6) nextDifficulty(d float64, r Rating) float64 {
+	deltaD := -m.config.Weights[6] * float64(r-3)
 	nextD := d + linearDamping(deltaD, d)
-	return constrainDifficulty(p.meanReversion(p.initDifficulty(Easy), nextD))
+	return constrainDifficulty(m.meanReversion(m.initDifficulty(Easy), nextD))
 }
 
-func (p *Parameters) shortTermStability(s float64, r Rating) float64 {
+func (m *FSRS6) shortTermStability(s float64, r Rating) float64 {
 	s = constrainStability(s)
-	sinc := math.Exp(p.W[17]*(float64(r-3)+p.W[18])) * math.Pow(s, -p.W[19])
+	sinc := math.Exp(m.config.Weights[17]*(float64(r-3)+m.config.Weights[18])) * math.Pow(s, -m.config.Weights[19])
 	if r >= Hard && sinc < 1.0 {
 		sinc = 1.0
 	}
 	return constrainStability(s * sinc)
 }
 
-func (p *Parameters) meanReversion(init float64, current float64) float64 {
-	return p.W[7]*init + (1-p.W[7])*current
+func (m *FSRS6) meanReversion(init float64, current float64) float64 {
+	return m.config.Weights[7]*init + (1-m.config.Weights[7])*current
 }
 
-func (p *Parameters) nextRecallStability(d float64, s float64, retrievability float64, rating Rating) float64 {
+func (m *FSRS6) nextRecallStability(d float64, s float64, retrievability float64, rating Rating) float64 {
 	var hardPenalty, easyBonus float64
 	if rating == Hard {
-		hardPenalty = p.W[15]
+		hardPenalty = m.config.Weights[15]
 	} else {
 		hardPenalty = 1
 	}
 	if rating == Easy {
-		easyBonus = p.W[16]
+		easyBonus = m.config.Weights[16]
 	} else {
 		easyBonus = 1
 	}
-	newS := s * (1 + math.Exp(p.W[8])*
+	newS := s * (1 + math.Exp(m.config.Weights[8])*
 		(11-d)*
-		math.Pow(s, -p.W[9])*
-		(math.Exp((1-retrievability)*p.W[10])-1)*
+		math.Pow(s, -m.config.Weights[9])*
+		(math.Exp((1-retrievability)*m.config.Weights[10])-1)*
 		hardPenalty*
 		easyBonus)
 
 	return constrainStability(newS)
 }
 
-func (p *Parameters) nextForgetStability(d float64, s float64, retrievability float64) float64 {
-	newS := p.W[11] *
-		math.Pow(d, -p.W[12]) *
-		(math.Pow(s+1, p.W[13]) - 1) *
-		math.Exp((1-retrievability)*p.W[14])
+func (m *FSRS6) nextForgetStability(d float64, s float64, retrievability float64) float64 {
+	newS := m.config.Weights[11] *
+		math.Pow(d, -m.config.Weights[12]) *
+		(math.Pow(s+1, m.config.Weights[13]) - 1) *
+		math.Exp((1-retrievability)*m.config.Weights[14])
 	var sCeil float64
-	if p.EnableShortTerm {
-		sCeil = s / math.Exp(p.W[17]*p.W[18])
+	if m.config.EnableShortTerm {
+		sCeil = s / math.Exp(m.config.Weights[17]*m.config.Weights[18])
 	} else {
 		sCeil = s
 	}

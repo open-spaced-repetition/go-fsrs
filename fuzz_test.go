@@ -191,7 +191,8 @@ func TestSchedulerFuzzMatchesApplyFuzz(t *testing.T) {
 				elapsed := s.elapsedDays()
 				// Later calls reuse the draw, so check several intervals.
 				for _, stability := range []float64{1, 3, 12, 0.5 + float64(i), 400} {
-					interval := p.nextInterval(stability)
+					raw := s.model.NextInterval(MemoryState{Stability: stability}, p.RequestRetention)
+					interval := capInterval(math.Round(raw), p.MaximumInterval)
 					want := s.parameters.ApplyFuzz(interval, elapsed, true)
 					if got := s.fuzzedInterval(stability, elapsed); got != want {
 						t.Fatalf("card %d, stability %v: got %v, want %v", i, stability, got, want)
