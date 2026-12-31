@@ -169,6 +169,31 @@ func TestClipWeights(t *testing.T) {
 			t.Errorf("W[17]/W[18]: got=%v/%v, want 0.01", p.Weights[17], p.Weights[18])
 		}
 	})
+
+	t.Run("dynamic ceiling uses the clipped W11 W13 W14", func(t *testing.T) {
+		// Each row has one weight out of its range, and the ceiling of the
+		// nearest value inside it.
+		tests := []struct{ w11, w13, w14, want float64 }{
+			{-1, 0.5, 1.6483, 1.909796},
+			{100, 0.001, 1.6483, 1.607793},
+			{1.4835, -0.5, 1.6483, 1.786761},
+			{0.001, 3, 1.6483, 1.810671},
+			{1.4835, 0.2629, -2, 0.779613},
+			{1.4835, 0.2629, 9, 0.088297},
+		}
+		for _, tt := range tests {
+			p := defaultParams()
+			p.NumRelearningSteps = 2
+			p.Weights[11], p.Weights[13], p.Weights[14] = tt.w11, tt.w13, tt.w14
+			p.Weights[17], p.Weights[18] = 2, 2
+			p.clip()
+			for _, i := range []int{17, 18} {
+				if !(math.Abs(p.Weights[i]-tt.want) < 1e-6) {
+					t.Errorf("W11=%v W13=%v W14=%v: W[%d]=%v, want %v", tt.w11, tt.w13, tt.w14, i, p.Weights[i], tt.want)
+				}
+			}
+		}
+	})
 }
 
 func TestNewFSRS6ClipsWeights(t *testing.T) {
@@ -205,7 +230,7 @@ func TestNewFSRS6DynamicCeiling(t *testing.T) {
 		}
 	})
 
-	t.Run("NaN weights produce finite ceiling", func(t *testing.T) {
+	t.Run("negative W11 produces a finite ceiling", func(t *testing.T) {
 		p := defaultParams()
 		p.RelearningSteps = []float64{10, 20}
 		p.Weights[11] = -1
