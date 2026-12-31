@@ -1,24 +1,13 @@
 package fsrs
 
-import (
-	"math"
-	"time"
-)
+import "math"
 
+// basicScheduler takes cards through the learning and relearning steps.
 type basicScheduler struct {
-	*Scheduler
+	*review
 }
 
 var _ implScheduler = basicScheduler{}
-
-// NewBasicScheduler creates a Scheduler using the standard FSRS algorithm
-// for the given card and reference time. Call Preview or Review on the
-// returned Scheduler to obtain scheduling results.
-func (p *Parameters) NewBasicScheduler(card Card, now time.Time) *Scheduler {
-	return p.newScheduler(card, now, func(s *Scheduler) implScheduler {
-		return basicScheduler{s}
-	})
-}
 
 func (bs basicScheduler) applyStep(next *Card, delayMinutes float64, toState State) {
 	next.Due = bs.now.Add(minutesToDuration(delayMinutes))
@@ -31,37 +20,30 @@ func (bs basicScheduler) applyStep(next *Card, delayMinutes float64, toState Sta
 	}
 }
 
-func (bs basicScheduler) graduateToReview(next *Card, stability, elapsedDays float64) {
-	interval := bs.fuzzedInterval(stability, elapsedDays)
+func (bs basicScheduler) graduateToReview(next *Card) {
+	interval := bs.interval(next)
 	next.ScheduledDays = uint64(interval)
-	next.Due = bs.now.Add(daysToDuration(interval, bs.parameters.MaximumInterval))
+	next.Due = bs.now.Add(daysToDuration(interval, bs.config.MaximumInterval))
 	next.State = Review
 	next.RemainingSteps = 0
 }
 
 func (bs basicScheduler) newState(grade Rating) SchedulingInfo {
-	exist, ok := bs.next[grade]
-	if ok {
-		return exist
-	}
-
 	next := bs.current
-	next.Difficulty = constrainDifficulty(bs.model.initDifficulty(grade))
-	next.Stability = bs.model.initStability(grade)
-	steps := bs.parameters.LearningSteps
-	elapsed := bs.elapsedDays()
+	bs.updateMemory(&next, grade)
+	steps := bs.config.LearningSteps
 
 	switch grade {
 	case Again:
 		if len(steps) == 0 {
-			bs.graduateToReview(&next, next.Stability, elapsed)
+			bs.graduateToReview(&next)
 		} else {
 			next.RemainingSteps = len(steps)
 			bs.applyStep(&next, againDelayMinutes(steps), Learning)
 		}
 	case Hard:
 		if len(steps) == 0 {
-			bs.graduateToReview(&next, next.Stability, elapsed)
+			bs.graduateToReview(&next)
 		} else {
 			next.RemainingSteps = len(steps)
 			bs.applyStep(&next, hardDelayMinutes(steps), Learning)
@@ -71,10 +53,10 @@ func (bs basicScheduler) newState(grade Rating) SchedulingInfo {
 			next.RemainingSteps = len(steps) - 1
 			bs.applyStep(&next, delay, Learning)
 		} else {
-			bs.graduateToReview(&next, next.Stability, elapsed)
+			bs.graduateToReview(&next)
 		}
 	case Easy:
-		bs.graduateToReview(&next, next.Stability, elapsed)
+		bs.graduateToReview(&next)
 	}
 
 	item := SchedulingInfo{
@@ -85,39 +67,17 @@ func (bs basicScheduler) newState(grade Rating) SchedulingInfo {
 	return item
 }
 
-func (bs basicScheduler) computeLearningStability(grade Rating, elapsedDays float64, retrievability float64) float64 {
-	if elapsedDays == 0 {
-		return bs.model.shortTermStability(bs.last.Stability, grade)
-	}
-	if grade == Again {
-		return bs.model.nextForgetStability(bs.last.Difficulty, bs.last.Stability, retrievability)
-	}
-	return bs.model.nextRecallStability(bs.last.Difficulty, bs.last.Stability, retrievability, grade)
-}
-
 func (bs basicScheduler) learningState(grade Rating) SchedulingInfo {
-	exist, ok := bs.next[grade]
-	if ok {
-		return exist
-	}
-
 	next := bs.current
-	elapsedDays := bs.elapsedDays()
-	next.Difficulty = bs.model.nextDifficulty(bs.last.Difficulty, grade)
-
-	var retrievability float64
-	if elapsedDays > 0 {
-		retrievability = bs.model.ForgettingCurve(MemoryState{Stability: bs.last.Stability}, elapsedDays)
-	}
-	next.Stability = bs.computeLearningStability(grade, elapsedDays, retrievability)
+	bs.updateMemory(&next, grade)
 
 	var steps []float64
 	var toState State
 	if bs.last.State == Relearning {
-		steps = bs.parameters.RelearningSteps
+		steps = bs.config.RelearningSteps
 		toState = Relearning
 	} else {
-		steps = bs.parameters.LearningSteps
+		steps = bs.config.LearningSteps
 		toState = Learning
 	}
 	remaining := bs.current.RemainingSteps
@@ -125,14 +85,14 @@ func (bs basicScheduler) learningState(grade Rating) SchedulingInfo {
 	switch grade {
 	case Again:
 		if len(steps) == 0 || remaining <= 0 {
-			bs.graduateToReview(&next, next.Stability, elapsedDays)
+			bs.graduateToReview(&next)
 		} else {
 			next.RemainingSteps = len(steps)
 			bs.applyStep(&next, againDelayMinutes(steps), toState)
 		}
 	case Hard:
 		if len(steps) == 0 || remaining <= 0 {
-			bs.graduateToReview(&next, next.Stability, elapsedDays)
+			bs.graduateToReview(&next)
 		} else {
 			bs.applyStep(&next, hardDelayMinutes(steps), toState)
 		}
@@ -141,10 +101,10 @@ func (bs basicScheduler) learningState(grade Rating) SchedulingInfo {
 			next.RemainingSteps = remaining - 1
 			bs.applyStep(&next, delay, toState)
 		} else {
-			bs.graduateToReview(&next, next.Stability, elapsedDays)
+			bs.graduateToReview(&next)
 		}
 	case Easy:
-		bs.graduateToReview(&next, next.Stability, elapsedDays)
+		bs.graduateToReview(&next)
 	}
 
 	item := SchedulingInfo{
@@ -156,68 +116,50 @@ func (bs basicScheduler) learningState(grade Rating) SchedulingInfo {
 }
 
 func (bs basicScheduler) reviewState(grade Rating) SchedulingInfo {
-	exist, ok := bs.next[grade]
-	if ok {
-		return exist
-	}
-
-	elapsedDays := bs.elapsedDays()
-	difficulty := bs.last.Difficulty
-	stability := bs.last.Stability
-
 	nextAgain := bs.current
 	nextHard := bs.current
 	nextGood := bs.current
 	nextEasy := bs.current
 
-	if elapsedDays == 0 {
-		nextAgain.Difficulty = bs.model.nextDifficulty(difficulty, Again)
-		nextAgain.Stability = bs.model.shortTermStability(stability, Again)
-		nextHard.Difficulty = bs.model.nextDifficulty(difficulty, Hard)
-		nextHard.Stability = bs.model.shortTermStability(stability, Hard)
-		nextGood.Difficulty = bs.model.nextDifficulty(difficulty, Good)
-		nextGood.Stability = bs.model.shortTermStability(stability, Good)
-		nextEasy.Difficulty = bs.model.nextDifficulty(difficulty, Easy)
-		nextEasy.Stability = bs.model.shortTermStability(stability, Easy)
-	} else {
-		retrievability := bs.model.ForgettingCurve(MemoryState{Stability: stability}, elapsedDays)
-		bs.Scheduler.nextDs(&nextAgain, &nextHard, &nextGood, &nextEasy, difficulty, stability, retrievability)
-	}
+	bs.updateMemory(&nextAgain, Again)
+	bs.updateMemory(&nextHard, Hard)
+	bs.updateMemory(&nextGood, Good)
+	bs.updateMemory(&nextEasy, Easy)
 
-	relearnSteps := bs.parameters.RelearningSteps
+	relearnSteps := bs.config.RelearningSteps
 	if len(relearnSteps) > 0 {
 		nextAgain.RemainingSteps = len(relearnSteps)
 		bs.applyStep(&nextAgain, againDelayMinutes(relearnSteps), Relearning)
 	} else {
-		bs.graduateToReview(&nextAgain, nextAgain.Stability, elapsedDays)
+		bs.graduateToReview(&nextAgain)
 	}
 
-	hardInterval := bs.fuzzedInterval(nextHard.Stability, elapsedDays)
-	goodInterval := bs.fuzzedInterval(nextGood.Stability, elapsedDays)
+	hardInterval := bs.interval(&nextHard)
+	goodInterval := bs.interval(&nextGood)
 	hardInterval = min(hardInterval, goodInterval)
 	goodInterval = max(goodInterval, hardInterval+1)
 	easyInterval := max(
-		bs.fuzzedInterval(nextEasy.Stability, elapsedDays),
+		bs.interval(&nextEasy),
 		goodInterval+1,
 	)
 
-	maximumInterval := bs.parameters.MaximumInterval
+	maximumInterval := bs.config.MaximumInterval
 	hardInterval = capInterval(hardInterval, maximumInterval)
 	goodInterval = capInterval(goodInterval, maximumInterval)
 	easyInterval = capInterval(easyInterval, maximumInterval)
 
 	nextHard.ScheduledDays = uint64(hardInterval)
-	nextHard.Due = bs.now.Add(daysToDuration(hardInterval, bs.parameters.MaximumInterval))
+	nextHard.Due = bs.now.Add(daysToDuration(hardInterval, bs.config.MaximumInterval))
 	nextHard.State = Review
 	nextHard.RemainingSteps = 0
 
 	nextGood.ScheduledDays = uint64(goodInterval)
-	nextGood.Due = bs.now.Add(daysToDuration(goodInterval, bs.parameters.MaximumInterval))
+	nextGood.Due = bs.now.Add(daysToDuration(goodInterval, bs.config.MaximumInterval))
 	nextGood.State = Review
 	nextGood.RemainingSteps = 0
 
 	nextEasy.ScheduledDays = uint64(easyInterval)
-	nextEasy.Due = bs.now.Add(daysToDuration(easyInterval, bs.parameters.MaximumInterval))
+	nextEasy.Due = bs.now.Add(daysToDuration(easyInterval, bs.config.MaximumInterval))
 	nextEasy.State = Review
 	nextEasy.RemainingSteps = 0
 

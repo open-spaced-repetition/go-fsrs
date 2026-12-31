@@ -8,88 +8,34 @@ import (
 )
 
 func TestApplyFuzz(t *testing.T) {
-	p := DefaultParam()
+	s := NewFSRS(DefaultParam())
+	for _, tc := range []struct {
+		name     string
+		interval float64
+		enable   bool
+	}{
+		{"disabled", 5, false},
+		{"below 2.5 days", 2.3, true},
+	} {
+		if got := s.ApplyFuzz(tc.interval, 0, tc.enable); got != tc.interval {
+			t.Errorf("%s: got %v, want %v unchanged", tc.name, got, tc.interval)
+		}
+	}
 
-	t.Run("returns input when fuzz disabled", func(t *testing.T) {
-		p.EnableFuzz = false
-		got := p.ApplyFuzz(5.0, 0, false)
-		if got != 5.0 {
-			t.Errorf("expected 5.0, got=%v", got)
+	for _, tc := range []struct{ interval, elapsed, maximum float64 }{
+		{2.5, 0, 36500}, {3, 0, 36500}, {5, 4, 36500}, {100, 0, 36500}, {100, 0, 5},
+	} {
+		p := DefaultParam()
+		p.MaximumInterval = tc.maximum
+		s := NewFSRS(p)
+		got := s.ApplyFuzz(tc.interval, tc.elapsed, true)
+		if want := applyFuzz(tc.interval, tc.elapsed, tc.maximum, Alea("").Double()); got != want {
+			t.Errorf("%+v: got %v, want %v", tc, got, want)
 		}
-	})
-
-	t.Run("returns input when interval below 2.5", func(t *testing.T) {
-		got := p.ApplyFuzz(2.3, 0, true)
-		if got != 2.3 {
-			t.Errorf("expected 2.3, got=%v", got)
+		if lowest, highest := getFuzzRange(tc.interval, tc.elapsed, tc.maximum); got < float64(lowest) || got > float64(highest) || got > tc.maximum {
+			t.Errorf("%+v: got %v, want it in [%d, %d]", tc, got, lowest, highest)
 		}
-	})
-
-	t.Run("fuzz starts at 2.5 days", func(t *testing.T) {
-		p.seed = "test-seed-2.5"
-		want := applyFuzz(2.5, 0, p.MaximumInterval, Alea(p.seed).Double())
-		if got := p.ApplyFuzz(2.5, 0, true); got != want {
-			t.Errorf("expected %v, got=%v", want, got)
-		}
-	})
-
-	t.Run("fuzz result within expected range for interval 3", func(t *testing.T) {
-		p.EnableFuzz = true
-		p.seed = "test-seed-3"
-		minInterval, maxInterval := getFuzzRange(3, 0, p.MaximumInterval)
-		got := p.ApplyFuzz(3.0, 0, true)
-		if got < float64(minInterval) || got > float64(maxInterval) {
-			t.Errorf("expected result in [%d, %d], got=%v", minInterval, maxInterval, got)
-		}
-	})
-
-	t.Run("fuzz result clamped by maximum interval", func(t *testing.T) {
-		p.EnableFuzz = true
-		p.MaximumInterval = 5
-		p.seed = "test-seed-max"
-		got := p.ApplyFuzz(100.0, 0, true)
-		if got > 5 {
-			t.Errorf("expected result <= 5 (MaximumInterval), got=%v", got)
-		}
-	})
-
-	t.Run("fuzz result respects elapsed days floor", func(t *testing.T) {
-		p.EnableFuzz = true
-		p.MaximumInterval = 36500
-		p.seed = "test-seed-elapsed"
-		interval := 5.0
-		elapsedDays := 4.0
-		minInterval, maxInterval := getFuzzRange(interval, elapsedDays, p.MaximumInterval)
-		got := p.ApplyFuzz(interval, elapsedDays, true)
-		if got < float64(minInterval) || got > float64(maxInterval) {
-			t.Errorf("expected result in [%d, %d], got=%v", minInterval, maxInterval, got)
-		}
-	})
-
-	t.Run("fuzz is deterministic for same seed", func(t *testing.T) {
-		p.EnableFuzz = true
-		p.seed = "deterministic-seed"
-		first := p.ApplyFuzz(10.0, 0, true)
-		p.seed = "deterministic-seed"
-		second := p.ApplyFuzz(10.0, 0, true)
-		if first != second {
-			t.Errorf("expected deterministic results: first=%v, second=%v", first, second)
-		}
-	})
-
-	t.Run("fuzz range at large interval", func(t *testing.T) {
-		p.EnableFuzz = true
-		p.MaximumInterval = 36500
-		p.seed = "test-seed-large"
-		minInterval, maxInterval := getFuzzRange(100.0, 0, p.MaximumInterval)
-		got := p.ApplyFuzz(100.0, 0, true)
-		if got < float64(minInterval) || got > float64(maxInterval) {
-			t.Errorf("expected result in [%d, %d], got=%v", minInterval, maxInterval, got)
-		}
-		if maxInterval > 36500 {
-			t.Errorf("expected maxInterval <= 36500, got=%d", maxInterval)
-		}
-	})
+	}
 }
 
 func TestGetFuzzRange(t *testing.T) {
@@ -166,46 +112,44 @@ func TestFuzzRanges(t *testing.T) {
 	})
 }
 
-// The schedulers draw the fuzz factor once per review, which must give the
-// same intervals as ApplyFuzz, where every call seeds its own generator.
-func TestSchedulerFuzzMatchesApplyFuzz(t *testing.T) {
+// All intervals of a review share one draw, as if each had seeded its own
+// generator.
+func TestReviewSharesTheFuzzDraw(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for name, newScheduler := range map[string]func(*Parameters, Card, time.Time) *Scheduler{
-		"basic":     (*Parameters).NewBasicScheduler,
-		"long term": (*Parameters).NewLongTermScheduler,
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := DefaultParam()
-			p.EnableFuzz = true
-			fuzzed := 0
-			for i := range 500 {
-				now := start.Add(time.Duration(i) * time.Hour)
-				card := Card{
-					State:      Review,
-					Stability:  0.5 + float64(i),
-					Difficulty: 1 + float64(i%10),
-					Reps:       uint64(i),
-					LastReview: now.AddDate(0, 0, -(i % 40)),
-				}
-				s := newScheduler(&p, card, now)
-				elapsed := s.elapsedDays()
-				// Later calls reuse the draw, so check several intervals.
-				for _, stability := range []float64{1, 3, 12, 0.5 + float64(i), 400} {
-					raw := s.model.NextInterval(MemoryState{Stability: stability}, p.RequestRetention)
-					interval := capInterval(math.Round(raw), p.MaximumInterval)
-					want := s.parameters.ApplyFuzz(interval, elapsed, true)
-					if got := s.fuzzedInterval(stability, elapsed); got != want {
-						t.Fatalf("card %d, stability %v: got %v, want %v", i, stability, got, want)
-					}
-					if want != interval {
-						fuzzed++
-					}
-				}
+	p := DefaultParam()
+	p.EnableFuzz = true
+	s := NewFSRS(p)
+	fuzzed := 0
+	for i := range 500 {
+		now := start.Add(time.Duration(i) * time.Hour)
+		elapsed := i % 40
+		card := Card{
+			State:      Review,
+			Stability:  0.5 + float64(i),
+			Difficulty: 1 + float64(i%10),
+			Reps:       uint64(i),
+			LastReview: now.AddDate(0, 0, -elapsed),
+		}
+		r := s.newReview(card, now)
+		seed := fmt.Sprintf("%d_%d_%f", now.UnixMilli(), i+1, card.Difficulty*card.Stability)
+		// Later calls reuse the draw, so check several intervals.
+		for _, stability := range []float64{1, 3, 12, 0.5 + float64(i), 400} {
+			memory := Card{Stability: stability}
+			interval := capInterval(math.Round(r.model.NextInterval(memoryOf(&memory), p.RequestRetention)), p.MaximumInterval)
+			want := interval
+			if interval >= minFuzzInterval {
+				want = applyFuzz(interval, float64(elapsed), p.MaximumInterval, Alea(seed).Double())
 			}
-			if fuzzed == 0 {
-				t.Error("no interval was fuzzed")
+			if got := r.interval(&memory); got != want {
+				t.Fatalf("card %d, stability %v: got %v, want %v", i, stability, got, want)
 			}
-		})
+			if want != interval {
+				fuzzed++
+			}
+		}
+	}
+	if fuzzed == 0 {
+		t.Error("no interval was fuzzed")
 	}
 }
 
@@ -225,8 +169,8 @@ func TestSchedulerDrawsFuzzOnlyWhenNeeded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := DefaultParam()
 			p.EnableFuzz = tc.fuzz
-			s := p.NewBasicScheduler(card, now)
-			s.fuzzedInterval(tc.stability, 90)
+			s := NewFSRS(p).newReview(card, now)
+			s.interval(&Card{Stability: tc.stability})
 			if drawn := s.fuzzFactor >= 0; drawn != tc.drawn {
 				t.Errorf("fuzz factor drawn = %v, want %v", drawn, tc.drawn)
 			}
@@ -279,9 +223,9 @@ func TestFuzzedSchedules(t *testing.T) {
 			p.EnableShortTerm = !tc.longTerm
 			p.LearningSteps, p.RelearningSteps = tc.steps, tc.steps
 			for i, draw := range []float64{0, 0.4, 0.99} {
-				s := NewFSRS(p).scheduler(tc.card, start)
+				s := NewFSRS(p).newReview(tc.card, start)
 				s.fuzzFactor = draw
-				preview := s.Preview()
+				preview := s.preview()
 				for j, days := range tc.want[i] {
 					rating := Rating(j + 1)
 					next := preview[rating].Card
@@ -304,8 +248,8 @@ func TestFuzzSeed(t *testing.T) {
 	p.EnableFuzz = true
 	for _, shortTerm := range []bool{true, false} {
 		p.EnableShortTerm = shortTerm
-		s := NewFSRS(p).scheduler(card, now)
-		s.Review(Good)
+		s := NewFSRS(p).newReview(card, now)
+		s.rate(Good)
 		seed := fmt.Sprintf("%d_5_300.000000", now.UnixMilli())
 		if want := Alea(seed).Double(); s.fuzzFactor != want {
 			t.Errorf("EnableShortTerm %v: draw %v, want %v from the seed %q", shortTerm, s.fuzzFactor, want, seed)

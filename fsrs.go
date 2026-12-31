@@ -42,7 +42,7 @@ func (f *FSRS) Repeat(card Card, now time.Time) (RecordLog, error) {
 	if err := validateCard(card, now); err != nil {
 		return RecordLog{}, err
 	}
-	log := f.scheduler(card, now).Preview()
+	log := f.newReview(card, now).preview()
 	for _, rating := range []Rating{Again, Hard, Good, Easy} {
 		if err := validateResult(log[rating].Card); err != nil {
 			return RecordLog{}, err
@@ -60,7 +60,7 @@ func (f *FSRS) Next(card Card, now time.Time, grade Rating) (SchedulingInfo, err
 	if err := validateCard(card, now); err != nil {
 		return SchedulingInfo{}, err
 	}
-	info := f.scheduler(card, now).Review(grade)
+	info := f.newReview(card, now).rate(grade)
 	if err := validateResult(info.Card); err != nil {
 		return SchedulingInfo{}, err
 	}

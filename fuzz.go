@@ -35,7 +35,7 @@ func (p *Parameters) ApplyFuzz(interval float64, elapsedDays float64, enableFuzz
 	if !enableFuzz || interval < minFuzzInterval {
 		return interval
 	}
-	return applyFuzz(interval, elapsedDays, p.MaximumInterval, Alea(p.seed).Double())
+	return applyFuzz(interval, elapsedDays, p.MaximumInterval, Alea("").Double())
 }
 
 func applyFuzz(interval, elapsedDays, maximumInterval, fuzzFactor float64) float64 {
