@@ -48,17 +48,16 @@ const (
 // time. A card suspended by Config.SuspendAfterLapses is not reviewed again,
 // but still counts toward the memorized cards.
 //
-// All cards share params, whose weights are clipped and then validated as in
-// fsrs.NewFSRSWithError. Intervals target Parameters.RequestRetention and are
-// never fuzzed, so EnableFuzz is ignored.
-// The same-day steps follow the step counts and tables of Config, not
-// Parameters.LearningSteps or Parameters.RelearningSteps.
+// All cards share the model of the scheduler and its RequestRetention and
+// MaximumInterval. Intervals are never fuzzed, so EnableFuzz is ignored.
+// The same-day steps follow the step counts and tables of Config, not the
+// LearningSteps or RelearningSteps of the scheduler.
 //
 // The same arguments always give the same result on a given platform, and a
 // longer LearnSpan does not change the earlier days. With a LearnSpan of 0 the
 // daily series are empty and no card is studied.
-func Simulate(config Config, params fsrs.Parameters, seed uint64, existing []Card) (Result, error) {
-	s, err := prepare(&config, params, seed, existing)
+func Simulate(config Config, scheduler *fsrs.Scheduler, seed uint64, existing []Card) (Result, error) {
+	s, err := prepare(&config, scheduler, seed, existing)
 	if err != nil {
 		return Result{}, err
 	}
@@ -72,13 +71,13 @@ func Simulate(config Config, params fsrs.Parameters, seed uint64, existing []Car
 // SimulateSummary runs the same simulation as Simulate and returns only its
 // totals, which are equal to the ones of the full result. It is faster because
 // it estimates the memorized cards only on the last day.
-func SimulateSummary(config Config, params fsrs.Parameters, seed uint64, existing []Card) (SummaryResult, error) {
-	return summarize(context.Background(), config, params, seed, existing)
+func SimulateSummary(config Config, scheduler *fsrs.Scheduler, seed uint64, existing []Card) (SummaryResult, error) {
+	return summarize(context.Background(), config, scheduler, seed, existing)
 }
 
 // summarize is SimulateSummary with cancellation.
-func summarize(ctx context.Context, config Config, params fsrs.Parameters, seed uint64, existing []Card) (SummaryResult, error) {
-	s, err := prepare(&config, params, seed, existing)
+func summarize(ctx context.Context, config Config, scheduler *fsrs.Scheduler, seed uint64, existing []Card) (SummaryResult, error) {
+	s, err := prepare(&config, scheduler, seed, existing)
 	if err != nil {
 		return SummaryResult{}, err
 	}
@@ -99,34 +98,51 @@ func summarize(ctx context.Context, config Config, params fsrs.Parameters, seed 
 }
 
 // prepare validates the input of a run and sets it up.
-func prepare(config *Config, params fsrs.Parameters, seed uint64, existing []Card) (*simulation, error) {
-	scheduler, err := validateInput(config, params, existing)
-	if err != nil {
+func prepare(config *Config, scheduler *fsrs.Scheduler, seed uint64, existing []Card) (*simulation, error) {
+	if err := validateInput(config, scheduler, existing); err != nil {
 		return nil, err
 	}
 	draw := rand.New(rand.NewPCG(seed, 0)).Float64
 	return newSimulation(config, scheduler, draw, existing), nil
 }
 
-// validateInput checks the input of a run and returns the parameters with their
-// weights clipped.
-func validateInput(config *Config, params fsrs.Parameters, existing []Card) (*fsrs.Parameters, error) {
+// validateInput checks the input of a run.
+func validateInput(config *Config, scheduler *fsrs.Scheduler, existing []Card) error {
 	if err := config.Validate(); err != nil {
-		return nil, err
+		return err
 	}
-	scheduler, err := fsrs.NewFSRSWithError(params)
-	if err != nil {
-		return nil, err
+	if err := validateScheduler(scheduler); err != nil {
+		return err
 	}
 	if len(existing) > config.DeckSize {
-		return nil, &fsrs.Error{Code: fsrs.ErrCodeInvalidInput, Message: fmt.Sprintf("simulator: %d existing cards do not fit in Config.DeckSize %d", len(existing), config.DeckSize)}
+		return &fsrs.Error{Code: fsrs.ErrCodeInvalidInput, Message: fmt.Sprintf("simulator: %d existing cards do not fit in Config.DeckSize %d", len(existing), config.DeckSize)}
 	}
 	for i := range existing {
 		if err := existing[i].validate(i); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return &scheduler.Parameters, nil
+	return nil
+}
+
+func validateScheduler(scheduler *fsrs.Scheduler) error {
+	if scheduler == nil || scheduler.Model() == nil {
+		return &fsrs.Error{Code: fsrs.ErrCodeInvalidInput, Message: "simulator: the scheduler must be created with fsrs.NewScheduler"}
+	}
+	return nil
+}
+
+// studyModel is a memory model with the scheduling rule that depends on it.
+type studyModel struct {
+	fsrs.Model
+	// skipsSteps is true for FSRS-6 without EnableShortTerm: its scheduler has
+	// no steps.
+	skipsSteps bool
+}
+
+func newStudyModel(model fsrs.Model) studyModel {
+	fsrs6, ok := model.(*fsrs.FSRS6)
+	return studyModel{Model: model, skipsSteps: ok && !fsrs6.Config().EnableShortTerm}
 }
 
 // intervalRule converts a stability to a scheduled interval.
@@ -138,13 +154,14 @@ type intervalRule struct {
 	maximum float64
 }
 
-func newIntervalRule(config *Config, params *fsrs.Parameters) intervalRule {
-	// NextState is the only public source of the interval formula. Any rating
-	// gives the same ratio.
-	reference := params.NextState(nil, params.RequestRetention, 0, fsrs.Good)
+func newIntervalRule(config *Config, scheduler *fsrs.Scheduler) intervalRule {
+	policy := scheduler.Config()
+	// Any memory state gives the same ratio.
+	memory := scheduler.Model().Step(nil, 0, fsrs.Good)
+	interval := scheduler.Model().NextInterval(memory, policy.RequestRetention)
 	return intervalRule{
-		perStability: reference.Interval / reference.Memory.Stability,
-		maximum:      max(math.Floor(min(config.MaximumInterval, params.MaximumInterval)), 1),
+		perStability: interval / memory.Stability,
+		maximum:      max(math.Floor(min(config.MaximumInterval, policy.MaximumInterval)), 1),
 	}
 }
 
@@ -156,7 +173,7 @@ func (r intervalRule) days(stability float64) float64 {
 // simulation holds the state of a run in progress.
 type simulation struct {
 	config *Config
-	params *fsrs.Parameters
+	model  studyModel
 	draw   func() float64
 
 	intervals intervalRule
@@ -172,13 +189,13 @@ type simulation struct {
 	result Result
 }
 
-func newSimulation(config *Config, params *fsrs.Parameters, draw func() float64, existing []Card) *simulation {
+func newSimulation(config *Config, scheduler *fsrs.Scheduler, draw func() float64, existing []Card) *simulation {
 	days := config.LearnSpan
 	s := &simulation{
 		config:    config,
-		params:    params,
+		model:     newStudyModel(scheduler.Model()),
 		draw:      draw,
-		intervals: newIntervalRule(config, params),
+		intervals: newIntervalRule(config, scheduler),
 		dueByDay:  make([][]int, days),
 		result: Result{
 			ReviewCountPerDay:     make([]uint64, days),
@@ -284,7 +301,7 @@ func (s *simulation) memorized(day int) float64 {
 	total := 0.0
 	for i := range s.result.Cards {
 		if card := &s.result.Cards[i]; card.State != fsrs.New {
-			total += s.params.ForgettingCurve(elapsedDays(card, day), card.Stability)
+			total += s.model.ForgettingCurve(memoryOf(card), elapsedDays(card, day))
 		}
 	}
 	return total
@@ -294,6 +311,11 @@ func (s *simulation) memorized(day int) float64 {
 // like the scheduler. Only existing cards can have a fractional LastDate.
 func elapsedDays(card *Card, day int) float64 {
 	return float64(day) - math.Floor(card.LastDate)
+}
+
+// memoryOf returns the memory state stored in a card.
+func memoryOf(card *Card) fsrs.MemoryState {
+	return fsrs.MemoryState{Stability: card.Stability, Difficulty: card.Difficulty}
 }
 
 // withinCost reports whether another card can start on a day. The limit is
@@ -327,9 +349,9 @@ func compareStudyOrder(a, b *Card) int {
 // learn gives a new card its first rating and learning steps.
 func (s *simulation) learn(card *Card, day int) {
 	rating := fsrs.Rating(weightedIndex(s.config.FirstRatingProb[:], s.draw()) + 1)
-	memory := s.params.NextState(nil, s.params.RequestRetention, 0, rating).Memory
+	memory := s.model.Step(nil, 0, rating)
 	memory, cost := simulateSteps(
-		s.params, memory, rating,
+		s.model, memory, rating,
 		&s.config.StateRatingCosts[learningCosts],
 		&s.config.LearningStepTransitions,
 		s.config.LearningStepCount,
@@ -344,14 +366,14 @@ func (s *simulation) learn(card *Card, day int) {
 // review rates a card that is due, with its relearning steps when forgotten.
 func (s *simulation) review(card *Card, day int) {
 	elapsed := elapsedDays(card, day)
-	recalled := s.draw() < s.params.ForgettingCurve(elapsed, card.Stability)
+	recalled := s.draw() < s.model.ForgettingCurve(memoryOf(card), elapsed)
 	rating := fsrs.Again
 	if recalled {
 		rating = fsrs.Rating(weightedIndex(s.config.ReviewRatingProb[:], s.draw())) + fsrs.Hard
 	}
 
-	memory := fsrs.MemoryState{Stability: card.Stability, Difficulty: card.Difficulty}
-	memory = s.params.NextState(&memory, s.params.RequestRetention, uint64(elapsed), rating).Memory
+	memory := memoryOf(card)
+	memory = s.model.Step(&memory, elapsed, rating)
 	cost := s.config.StateRatingCosts[reviewCosts][rating-1]
 	if recalled {
 		s.result.CorrectCountPerDay[day]++
@@ -359,7 +381,7 @@ func (s *simulation) review(card *Card, day int) {
 		card.Lapses++
 		var stepsCost float64
 		memory, stepsCost = simulateSteps(
-			s.params, memory, noFirstRating,
+			s.model, memory, noFirstRating,
 			&s.config.StateRatingCosts[relearningCosts],
 			&s.config.RelearningStepTransitions,
 			s.config.RelearningStepCount,

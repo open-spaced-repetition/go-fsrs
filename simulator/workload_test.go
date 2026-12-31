@@ -9,12 +9,6 @@ import (
 	"github.com/open-spaced-repetition/go-fsrs/v4"
 )
 
-func paramsAt(retention float64) fsrs.Parameters {
-	params := fsrs.DefaultParam()
-	params.RequestRetention = retention
-	return params
-}
-
 // withoutSteps turns off the learning steps, which fsrs-rs leaves out of its
 // estimate.
 func withoutSteps(config Config) Config {
@@ -26,9 +20,9 @@ func withoutSteps(config Config) Config {
 // estimatorAt builds the grid, which takes seconds under the race detector with
 // coverage. The tests share it between cases: the deck fields of the config can
 // change afterwards.
-func estimatorAt(config Config, retention float64) *workloadEstimator {
-	params := paramsAt(retention)
-	return newWorkloadEstimator(&config, &params)
+func estimatorAt(t *testing.T, config Config, retention float64) *workloadEstimator {
+	t.Helper()
+	return newWorkloadEstimator(&config, schedulerAt(t, retention))
 }
 
 // assertNear compares with fsrs-rs, which computes with 32-bit floats.
@@ -45,9 +39,9 @@ func TestWorkloadMatchesFSRSRS(t *testing.T) {
 	t.Parallel()
 	config := withoutSteps(DefaultConfig())
 	config.LearnSpan = 90
-	assertNear(t, "new card at 0.70", estimatorAt(config, 0.7).newCard(0), 48.373543)
+	assertNear(t, "new card at 0.70", estimatorAt(t, config, 0.7).newCard(0), 48.373543)
 
-	e := estimatorAt(config, 0.9)
+	e := estimatorAt(t, config, 0.9)
 	if got := len(e.stabilities); got != 557 {
 		t.Errorf("the grid has %d stabilities, want 557", got)
 	}
@@ -102,13 +96,15 @@ func TestExpectedWorkloadMatchesSimulation(t *testing.T) {
 		config.StateRatingCosts[learningCosts] = [4]float64{}
 		config.StateRatingCosts[reviewCosts] = [4]float64{}
 		config.MaximumInterval = 10
-		assertMatchesSimulation(t, config, paramsAt(0.9), nil)
+		assertMatchesSimulation(t, config, schedulerAt(t, 0.9), nil)
 	})
 	t.Run("long-term scheduler", func(t *testing.T) {
 		t.Parallel()
-		params := paramsAt(0.8)
-		params.EnableShortTerm = false
-		assertMatchesSimulation(t, unlimited, params, nil)
+		scheduler := schedulerWith(t, func(modelConfig *fsrs.FSRS6Config, config *fsrs.SchedulerConfig) {
+			modelConfig.EnableShortTerm = false
+			config.RequestRetention = 0.8
+		})
+		assertMatchesSimulation(t, unlimited, scheduler, nil)
 	})
 	t.Run("deck in progress", func(t *testing.T) {
 		t.Parallel()
@@ -119,23 +115,23 @@ func TestExpectedWorkloadMatchesSimulation(t *testing.T) {
 			existing[i] = Card{State: fsrs.Review, Stability: 1 + float64(i%60), Difficulty: 3 + float64(i%7), LastDate: -float64(1 + i%30), Due: float64(i%40 - 10)}
 		}
 		before := slices.Clone(existing)
-		assertMatchesSimulation(t, config, paramsAt(0.9), existing)
+		assertMatchesSimulation(t, config, schedulerAt(t, 0.9), existing)
 		if !slices.Equal(existing, before) {
 			t.Error("the existing cards were modified")
 		}
 	})
 }
 
-func assertMatchesSimulation(t *testing.T, config Config, params fsrs.Parameters, existing []Card) {
+func assertMatchesSimulation(t *testing.T, config Config, scheduler *fsrs.Scheduler, existing []Card) {
 	t.Helper()
-	simulated := mustSummarize(t, config, params, 1, existing).Cost
+	simulated := mustSummarize(t, config, scheduler, 1, existing).Cost
 	var got float64
 	var err error
 	if existing == nil {
-		got, err = ExpectedWorkload(config, params)
+		got, err = ExpectedWorkload(config, scheduler)
 		got *= float64(config.DeckSize)
 	} else {
-		got, err = ExpectedWorkloadWithExistingCards(config, params, existing)
+		got, err = ExpectedWorkloadWithExistingCards(config, scheduler, existing)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +145,7 @@ func TestWorkloadDeck(t *testing.T) {
 	t.Parallel()
 	config := withoutSteps(DefaultConfig())
 	config.LearnSpan = 30
-	e := estimatorAt(config, 0.9)
+	e := estimatorAt(t, config, 0.9)
 	review := Card{State: fsrs.Review, Stability: 10, Difficulty: 5, LastDate: -5, Due: 5}
 	estimate := func(cards ...Card) float64 { return e.deck(cards) }
 
@@ -184,8 +180,8 @@ func TestWorkloadDeck(t *testing.T) {
 	if got := estimate(fractional); got != one {
 		t.Errorf("fractional days: got %v, want %v as for whole ones", got, one)
 	}
-	simulated := mustSummarize(t, *e.config, *e.params, 1, []Card{fractional})
-	if want := mustSummarize(t, *e.config, *e.params, 1, []Card{review}); simulated.Cost != want.Cost {
+	simulated := mustSummarize(t, *e.config, schedulerAt(t, 0.9), 1, []Card{fractional})
+	if want := mustSummarize(t, *e.config, schedulerAt(t, 0.9), 1, []Card{review}); simulated.Cost != want.Cost {
 		t.Errorf("the simulator disagrees: %v and %v", simulated.Cost, want.Cost)
 	}
 	later := review
@@ -213,10 +209,10 @@ func TestWorkloadDeck(t *testing.T) {
 func TestExpectedWorkloadInput(t *testing.T) {
 	config := DefaultConfig()
 	config.LearnSpan = 0
-	if got, err := ExpectedWorkload(config, paramsAt(0.9)); got != 0 || err != nil {
+	if got, err := ExpectedWorkload(config, schedulerAt(t, 0.9)); got != 0 || err != nil {
 		t.Errorf("no days: got %v, %v, want 0", got, err)
 	}
-	if got, err := ExpectedWorkloadWithExistingCards(config, paramsAt(0.9), nil); got != 0 || err != nil {
+	if got, err := ExpectedWorkloadWithExistingCards(config, schedulerAt(t, 0.9), nil); got != 0 || err != nil {
 		t.Errorf("no days with a deck: got %v, %v, want 0", got, err)
 	}
 
@@ -225,21 +221,20 @@ func TestExpectedWorkloadInput(t *testing.T) {
 	small := DefaultConfig()
 	small.DeckSize = 1
 	for _, tc := range []struct {
-		name     string
-		config   Config
-		params   fsrs.Parameters
-		existing []Card
+		name      string
+		config    Config
+		scheduler *fsrs.Scheduler
+		existing  []Card
 	}{
-		{"config", invalid, paramsAt(0.9), nil},
-		{"retention", DefaultConfig(), paramsAt(0), nil},
-		{"too many cards", small, paramsAt(0.9), make([]Card, 2)},
-		{"card", small, paramsAt(0.9), []Card{{State: fsrs.Review}}},
+		{"config", invalid, schedulerAt(t, 0.9), nil},
+		{"too many cards", small, schedulerAt(t, 0.9), make([]Card, 2)},
+		{"card", small, schedulerAt(t, 0.9), []Card{{State: fsrs.Review}}},
 	} {
-		if _, err := ExpectedWorkloadWithExistingCards(tc.config, tc.params, tc.existing); err == nil {
+		if _, err := ExpectedWorkloadWithExistingCards(tc.config, tc.scheduler, tc.existing); err == nil {
 			t.Errorf("%s: no error with existing cards", tc.name)
 		}
 		if tc.existing == nil {
-			if _, err := ExpectedWorkload(tc.config, tc.params); err == nil {
+			if _, err := ExpectedWorkload(tc.config, tc.scheduler); err == nil {
 				t.Errorf("%s: no error", tc.name)
 			}
 		}
@@ -247,10 +242,10 @@ func TestExpectedWorkloadInput(t *testing.T) {
 }
 
 func TestStepsWalkCosts(t *testing.T) {
-	params := fsrs.DefaultParam()
+	model := newStudyModel(defaultScheduler(t).Model())
 	costs := [4]float64{1, 10, 100, 1000}
 	transitions := [3][4]float64{{0.25, 0, 0.75, 0}, {0, 0, 1, 0}, {0, 0.5, 0, 0.5}}
-	s := steps{&params, &costs, &transitions, 2}
+	s := steps{model, &costs, &transitions, 2}
 	type end struct{ probability, cost float64 }
 	var got []end
 	s.walk(fsrs.MemoryState{Stability: 3, Difficulty: 6}, fsrs.Good, func(_ fsrs.MemoryState, p, cost float64) {
@@ -277,11 +272,11 @@ func TestStepsWalkCosts(t *testing.T) {
 func TestStepsWalkMatchesSampling(t *testing.T) {
 	const samples = 2_000
 	config := DefaultConfig()
-	params := fsrs.DefaultParam()
+	model := newStudyModel(defaultScheduler(t).Model())
 	memory := fsrs.MemoryState{Stability: 3, Difficulty: 6}
 	for _, first := range []fsrs.Rating{noFirstRating, fsrs.Again, fsrs.Hard, fsrs.Good, fsrs.Easy} {
 		for count := range 4 {
-			s := steps{&params, &config.StateRatingCosts[relearningCosts], &config.RelearningStepTransitions, count}
+			s := steps{model, &config.StateRatingCosts[relearningCosts], &config.RelearningStepTransitions, count}
 			var total, cost, stability float64
 			s.walk(memory, first, func(end fsrs.MemoryState, p, c float64) {
 				total += p
@@ -291,7 +286,7 @@ func TestStepsWalkMatchesSampling(t *testing.T) {
 			draw := rand.New(rand.NewPCG(1, uint64(count))).Float64
 			var sampledCost, sampledStability float64
 			for range samples {
-				end, c := simulateSteps(&params, memory, first, s.costs, s.transitions, count, draw)
+				end, c := simulateSteps(model, memory, first, s.costs, s.transitions, count, draw)
 				sampledCost += c / samples
 				sampledStability += math.Log(end.Stability) / samples
 			}
@@ -303,10 +298,10 @@ func TestStepsWalkMatchesSampling(t *testing.T) {
 }
 
 func BenchmarkExpectedWorkload(b *testing.B) {
-	config, params := DefaultConfig(), fsrs.DefaultParam()
+	config, scheduler := DefaultConfig(), defaultScheduler(b)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := ExpectedWorkload(config, params); err != nil {
+		if _, err := ExpectedWorkload(config, scheduler); err != nil {
 			b.Fatal(err)
 		}
 	}
