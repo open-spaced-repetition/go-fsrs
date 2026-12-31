@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"slices"
 )
 
 // ReductionType specifies how to reduce the loss
@@ -299,11 +298,6 @@ func Evaluate(model *Model, items []FSRSItem) ModelEvaluation {
 	return evaluateWithWorkers(model, items, runtime.GOMAXPROCS(0))
 }
 
-// binKey groups items for R-matrix RMSE binning.
-type binKey struct {
-	deltaTBin, lengthBin, lapseBin uint32
-}
-
 type binValue struct {
 	predictedSum float64
 	actualSum    float64
@@ -313,7 +307,6 @@ type binValue struct {
 type metricsPartial struct {
 	logLossSum float64
 	sqErrSum   float64
-	bins       map[binKey]*binValue
 }
 
 // computeMetrics computes LogLoss, RMSE, and bin-binned RMSE in one chunked
@@ -328,95 +321,83 @@ func computeMetrics(items []FSRSItem, predicted, actual []float64, workerLimit i
 
 	chunks := (n + evaluationChunkSize - 1) / evaluationChunkSize
 	partials := make([]metricsPartial, chunks)
+	bins := make([]rMatrixBin, n)
 	runChunked(chunks, workerLimit, func(index int) {
-		partial := &partials[index]
-		partial.bins = make(map[binKey]*binValue)
+		var partial metricsPartial
 		start := index * evaluationChunkSize
 		end := min(start+evaluationChunkSize, n)
 		for i := start; i < end; i++ {
 			partial.logLossSum += bceLoss(predicted[i], actual[i], 1.0)
 			diff := predicted[i] - actual[i]
 			partial.sqErrSum += diff * diff
-
-			deltaTBin, lengthBin, lapseBin := items[i].RMatrixIndex()
-			key := binKey{deltaTBin: deltaTBin, lengthBin: lengthBin, lapseBin: lapseBin}
-			bin := partial.bins[key]
-			if bin == nil {
-				bin = &binValue{}
-				partial.bins[key] = bin
-			}
-			bin.predictedSum += predicted[i]
-			bin.actualSum += actual[i]
-			bin.count++
+			bins[i] = items[i].rMatrixBin()
 		}
+		partials[index] = partial
 	})
 
 	var totalLoss, totalSq float64
-	bins := make(map[binKey]*binValue)
-	for chunk := range partials {
-		totalLoss += partials[chunk].logLossSum
-		totalSq += partials[chunk].sqErrSum
-		for key, bin := range partials[chunk].bins {
-			merged := bins[key]
-			if merged == nil {
-				merged = &binValue{}
-				bins[key] = merged
-			}
-			merged.predictedSum += bin.predictedSum
-			merged.actualSum += bin.actualSum
-			merged.count += bin.count
-		}
-	}
-
-	// Sum bins in a fixed key order: Go map iteration is randomized, so
-	// ranging bins directly would make the floating-point sum (and the
-	// last ulp of RMSEBins) depend on iteration order.
-	keys := make([]binKey, 0, len(bins))
-	for key := range bins {
-		keys = append(keys, key)
-	}
-	slices.SortFunc(keys, func(a, b binKey) int {
-		if a.deltaTBin != b.deltaTBin {
-			if a.deltaTBin < b.deltaTBin {
-				return -1
-			}
-			return 1
-		}
-		if a.lengthBin != b.lengthBin {
-			if a.lengthBin < b.lengthBin {
-				return -1
-			}
-			return 1
-		}
-		if a.lapseBin != b.lapseBin {
-			if a.lapseBin < b.lapseBin {
-				return -1
-			}
-			return 1
-		}
-		return 0
-	})
-
-	var sumSq float64
-	var count int
-	for _, key := range keys {
-		bin := bins[key]
-		if bin.count > 0 {
-			avgPredicted := bin.predictedSum / float64(bin.count)
-			avgActual := bin.actualSum / float64(bin.count)
-			diff := avgPredicted - avgActual
-			sumSq += diff * diff
-			count++
-		}
-	}
-
-	rmseBins := 0.0
-	if count > 0 {
-		rmseBins = math.Sqrt(sumSq / float64(count))
+	for _, partial := range partials {
+		totalLoss += partial.logLossSum
+		totalSq += partial.sqErrSum
 	}
 	return ModelEvaluation{
 		LogLoss:  totalLoss / float64(n),
 		RMSE:     math.Sqrt(totalSq / float64(n)),
-		RMSEBins: rmseBins,
+		RMSEBins: rmseOverBins(bins, predicted, actual),
 	}
+}
+
+// rmseOverBins returns the RMSE between the mean prediction and the mean
+// label of each occupied bin.
+func rmseOverBins(bins []rMatrixBin, predicted, actual []float64) float64 {
+	var last rMatrixBin
+	for _, bin := range bins {
+		last.deltaT = max(last.deltaT, bin.deltaT)
+		last.length = max(last.length, bin.length)
+		last.lapse = max(last.lapse, bin.lapse)
+	}
+	lengths, lapses := int(last.length)+1, int(last.lapse)+1
+	cells := (int(last.deltaT) + 1) * lengths * lapses
+
+	// Cells are summed per chunk and then merged. The order of additions
+	// decides the last bits of the result.
+	totals := make([]binValue, cells)
+	chunkSums := make([]binValue, cells)
+	touched := make([]int, 0, evaluationChunkSize)
+	for start := 0; start < len(bins); start += evaluationChunkSize {
+		end := min(start+evaluationChunkSize, len(bins))
+		for i := start; i < end; i++ {
+			bin := bins[i]
+			cell := (int(bin.deltaT)*lengths+int(bin.length))*lapses + int(bin.lapse)
+			sum := &chunkSums[cell]
+			if sum.count == 0 {
+				touched = append(touched, cell)
+			}
+			sum.predictedSum += predicted[i]
+			sum.actualSum += actual[i]
+			sum.count++
+		}
+		for _, cell := range touched {
+			total, sum := &totals[cell], &chunkSums[cell]
+			total.predictedSum += sum.predictedSum
+			total.actualSum += sum.actualSum
+			total.count += sum.count
+			*sum = binValue{}
+		}
+		touched = touched[:0]
+	}
+
+	var sumSq float64
+	var count int
+	for _, total := range totals {
+		if total.count > 0 {
+			diff := total.predictedSum/float64(total.count) - total.actualSum/float64(total.count)
+			sumSq += diff * diff
+			count++
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return math.Sqrt(sumSq / float64(count))
 }

@@ -66,46 +66,90 @@ func (item *FSRSItem) FirstLongTermReview() *FSRSReview {
 	return nil
 }
 
-// R-matrix binning bases' logarithms, computed once: RMatrixIndex runs per
-// evaluated item and would otherwise recompute them on every call.
+// R-matrix binning bases' logarithms.
 var (
 	rmatrixLog362 = math.Log(3.62)
 	rmatrixLog189 = math.Log(1.89)
 	rmatrixLog173 = math.Log(1.73)
 )
 
-// RMatrixIndex returns binned indices for R-matrix evaluation.
-func (item *FSRSItem) RMatrixIndex() (deltaTBin, lengthBin, lapseBin uint32) {
-	current := item.Current()
-	if current == nil {
-		return 0, 0, 0
-	}
+// logBins maps a positive count to floor(log(n) / logBase), its bin on a
+// logarithmic scale. Small counts, which are nearly all of them, are looked
+// up instead of computed.
+type logBins struct {
+	logBase float64
+	small   [256]uint8
+}
 
-	deltaT := float64(current.DeltaT)
-	if deltaT <= 0 {
-		deltaT = 1 // Avoid log(0)
+func newLogBins(logBase float64) *logBins {
+	b := &logBins{logBase: logBase}
+	for n := 1; n < len(b.small); n++ {
+		b.small[n] = b.compute(uint(n))
 	}
-	deltaTBin = uint32(math.Round(2.48 * math.Exp(math.Floor(math.Log(deltaT)/rmatrixLog362)*rmatrixLog362) * 100.0))
+	return b
+}
 
-	length := float64(item.LongTermReviewCount() + 1)
-	if length <= 0 {
-		length = 1
+func (b *logBins) compute(n uint) uint8 {
+	return uint8(math.Floor(math.Log(float64(n)) / b.logBase))
+}
+
+func (b *logBins) bin(n uint) uint8 {
+	if n < uint(len(b.small)) {
+		return b.small[n]
 	}
-	lengthBin = uint32(math.Round(1.99 * math.Exp(math.Floor(math.Log(length)/rmatrixLog189)*rmatrixLog189)))
+	return b.compute(n)
+}
 
-	// Count lapses (Again ratings with delta_t > 0)
-	lapse := 0
-	for _, review := range item.History() {
-		if review.Rating == 1 && review.DeltaT > 0 {
-			lapse++
+var (
+	deltaTBins = newLogBins(rmatrixLog362)
+	lengthBins = newLogBins(rmatrixLog189)
+	lapseBins  = newLogBins(rmatrixLog173)
+)
+
+// rMatrixBin is an item's R-matrix cell as positions on each axis. Positions
+// sort like the values RMatrixIndex returns for them.
+type rMatrixBin struct {
+	deltaT uint8 // 0 without reviews, otherwise the bin plus 1
+	length uint8
+	lapse  uint8 // 0 without lapses, otherwise the bin plus 1
+}
+
+func (item *FSRSItem) rMatrixBin() rMatrixBin {
+	last := len(item.Reviews) - 1
+	if last < 0 {
+		return rMatrixBin{}
+	}
+	longTerm, lapses := uint(0), uint(0)
+	for _, review := range item.Reviews[:last] {
+		if review.DeltaT > 0 {
+			longTerm++
+			if review.Rating == 1 {
+				lapses++
+			}
 		}
 	}
-
-	if lapse == 0 {
-		return deltaTBin, lengthBin, 0
+	deltaT := uint(item.Reviews[last].DeltaT)
+	if deltaT > 0 {
+		longTerm++
 	}
+	bin := rMatrixBin{deltaT: deltaTBins.bin(max(deltaT, 1)) + 1, length: lengthBins.bin(longTerm + 1)}
+	if lapses > 0 {
+		bin.lapse = lapseBins.bin(lapses) + 1
+	}
+	return bin
+}
 
-	lapseBin = uint32(math.Round(1.65 * math.Exp(math.Floor(math.Log(float64(lapse))/rmatrixLog173)*rmatrixLog173)))
+// RMatrixIndex returns binned indices for R-matrix evaluation.
+func (item *FSRSItem) RMatrixIndex() (deltaTBin, lengthBin, lapseBin uint32) {
+	bin := item.rMatrixBin()
+	if bin.deltaT == 0 {
+		return 0, 0, 0
+	}
+	deltaTBin = uint32(math.Round(2.48 * math.Exp(float64(bin.deltaT-1)*rmatrixLog362) * 100.0))
+	lengthBin = uint32(math.Round(1.99 * math.Exp(float64(bin.length)*rmatrixLog189)))
+	if bin.lapse > 0 {
+		lapseBin = uint32(math.Round(1.65 * math.Exp(float64(bin.lapse-1)*rmatrixLog173)))
+	}
 	return deltaTBin, lengthBin, lapseBin
 }
 

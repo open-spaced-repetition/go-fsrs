@@ -3905,8 +3905,7 @@ func TestEvaluateParallelMatchesSequential(t *testing.T) {
 	}
 
 	// Bit-exact determinism: repeated calls at both worker limits must
-	// produce identical RMSEBins bits (sorted-key summation). Deleting
-	// the sort makes map iteration order leak into the sum.
+	// produce identical RMSEBins bits (cells are summed in a fixed order).
 	for rep := 0; rep < 20; rep++ {
 		for _, workers := range []int{1, 4} {
 			got := evaluateWithWorkers(model, items, workers)
@@ -3923,6 +3922,9 @@ func TestEvaluateParallelMatchesSequential(t *testing.T) {
 	type binSum struct {
 		pred, act float64
 		count     int
+	}
+	type binKey struct {
+		deltaTBin, lengthBin, lapseBin uint32
 	}
 	mergedBins := make(map[binKey]*binSum)
 	for start := 0; start < len(items); start += evaluationChunkSize {
@@ -3984,6 +3986,12 @@ func TestEvaluateParallelMatchesSequential(t *testing.T) {
 	emptyMetrics := evaluateWithWorkers(model, []FSRSItem{{}}, 1)
 	if !approxEqual(emptyMetrics.LogLoss, 1.0000000494736474e-07, 1e-12) || emptyMetrics.RMSE != 0 || emptyMetrics.RMSEBins != 0 {
 		t.Errorf("empty-item metrics = %+v, want LogLoss clamp epsilon with RMSE/RMSEBins 0", emptyMetrics)
+	}
+	// They keep a bin of their own, apart from the lowest regular one.
+	first := FSRSItem{Reviews: []FSRSReview{{Rating: 3}, {Rating: 3}}}
+	separate := computeMetrics([]FSRSItem{{}, first}, []float64{0.5, 0.5}, []float64{0, 1}, 1)
+	if separate.RMSEBins != 0.5 {
+		t.Errorf("empty and same-day items: RMSEBins = %v, want 0.5 from two bins", separate.RMSEBins)
 	}
 	mixedEmpty := evaluateWithWorkers(model, []FSRSItem{{}, items[0], {}}, 4)
 	if math.IsNaN(mixedEmpty.LogLoss) || math.IsInf(mixedEmpty.LogLoss, 0) {
@@ -4997,6 +5005,36 @@ func TestRMatrixIndex(t *testing.T) {
 		if deltaBin != tc.wantDelta || lengthBin != tc.wantLength || lapseBin != tc.wantLapse {
 			t.Errorf("%s: RMatrixIndex() = (%d, %d, %d), want (%d, %d, %d)",
 				tc.name, deltaBin, lengthBin, lapseBin, tc.wantDelta, tc.wantLength, tc.wantLapse)
+		}
+	}
+}
+
+// TestRMatrixIndexMatchesFormula checks the binned lookups against the
+// logarithmic formula they stand for, on both sides of the table's end.
+func TestRMatrixIndexMatchesFormula(t *testing.T) {
+	formula := func(scale, base, factor float64, n int64) uint32 {
+		return uint32(math.Round(scale * math.Exp(math.Floor(math.Log(float64(n))/math.Log(base))*math.Log(base)) * factor))
+	}
+	deltas := []uint32{1000, 36500, 1 << 31, math.MaxUint32}
+	for n := uint32(1); n <= 700; n++ {
+		deltas = append(deltas, n)
+	}
+	for _, n := range deltas {
+		item := FSRSItem{Reviews: []FSRSReview{{Rating: 3}, {Rating: 3, DeltaT: n}}}
+		if got, _, _ := item.RMatrixIndex(); got != formula(2.48, 3.62, 100, int64(n)) {
+			t.Errorf("deltaT %d: bin %d, want %d", n, got, formula(2.48, 3.62, 100, int64(n)))
+		}
+	}
+	// n lapses in the history plus the scored review: length n+2.
+	item := FSRSItem{Reviews: []FSRSReview{{Rating: 3}, {Rating: 3, DeltaT: 1}}}
+	for n := 1; n <= 700; n++ {
+		item.Reviews = append([]FSRSReview{{Rating: 1, DeltaT: 1}}, item.Reviews...)
+		_, length, lapse := item.RMatrixIndex()
+		if want := formula(1.99, 1.89, 1, int64(n+2)); length != want {
+			t.Errorf("length %d: bin %d, want %d", n+2, length, want)
+		}
+		if want := formula(1.65, 1.73, 1, int64(n)); lapse != want {
+			t.Errorf("lapses %d: bin %d, want %d", n, lapse, want)
 		}
 	}
 }
