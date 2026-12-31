@@ -1,16 +1,14 @@
 package fsrs
 
 import (
-	"errors"
-	"math"
 	"reflect"
 	"testing"
 	"time"
 )
 
 func TestBasicSchedulerExample(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 	var intervalList []uint64
@@ -48,8 +46,8 @@ func TestBasicSchedulerExample(t *testing.T) {
 }
 
 func TestBasicSchedulerMemoState(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 	schedulingCards, err := fsrs.Repeat(card, now)
@@ -82,13 +80,13 @@ func TestBasicSchedulerMemoState(t *testing.T) {
 }
 
 func TestNextStatesMemoryStateShortTerm(t *testing.T) {
-	p := DefaultParam()
+	f := newScheduler(t, defaultParams())
 	ratings := []Rating{Again, Good, Good, Good, Good, Good}
 	deltaTs := []uint64{0, 0, 1, 3, 8, 21}
 
 	var current *MemoryState
 	for i, rating := range ratings {
-		states := p.NextStates(current, 0.9, deltaTs[i])
+		states := f.NextStates(current, 0.9, deltaTs[i])
 		switch rating {
 		case Again:
 			current = &states.Again.Memory
@@ -112,7 +110,7 @@ func TestNextStatesMemoryStateShortTerm(t *testing.T) {
 		t.Errorf("short-term difficulty: got %.4f, want %.4f", gotD, wantD)
 	}
 
-	states := p.NextStates(current, 0.9, 1)
+	states := f.NextStates(current, 0.9, 1)
 	if states.Good.Interval < 1 {
 		t.Errorf("Good interval should be >= 1 day, got=%v", states.Good.Interval)
 	}
@@ -128,13 +126,13 @@ func TestNextStatesMemoryStateShortTerm(t *testing.T) {
 }
 
 func TestNextStatesMemoryStateAllRatingsShortTerm(t *testing.T) {
-	p := DefaultParam()
+	f := newScheduler(t, defaultParams())
 	ratings := []Rating{Again, Hard, Good, Easy, Good, Good}
 	deltaTs := []uint64{0, 0, 1, 3, 8, 21}
 
 	var current *MemoryState
 	for i, rating := range ratings {
-		states := p.NextStates(current, 0.9, deltaTs[i])
+		states := f.NextStates(current, 0.9, deltaTs[i])
 		switch rating {
 		case Again:
 			current = &states.Again.Memory
@@ -158,7 +156,7 @@ func TestNextStatesMemoryStateAllRatingsShortTerm(t *testing.T) {
 		t.Errorf("all-ratings difficulty: got %.4f, want %.4f", gotD, wantD)
 	}
 
-	states := p.NextStates(current, 0.9, 1)
+	states := f.NextStates(current, 0.9, 1)
 	if states.Hard.Interval >= states.Good.Interval {
 		t.Errorf("Hard interval (%v) should be < Good interval (%v)", states.Hard.Interval, states.Good.Interval)
 	}
@@ -168,16 +166,18 @@ func TestNextStatesMemoryStateAllRatingsShortTerm(t *testing.T) {
 }
 
 func TestNextStatesMemoryStateLongTerm(t *testing.T) {
-	p := DefaultParam()
-	p.W[17] = 0
-	p.W[18] = 0
-	p.W[19] = 0
+	// The expected values come from fsrs-rs. W[19] can only be zero without the
+	// short-term rules.
+	p := defaultParams()
+	p.EnableShortTerm = false
+	p.Weights[17], p.Weights[18], p.Weights[19] = 0, 0, 0
+	f := newScheduler(t, p)
 	ratings := []Rating{Again, Good, Good, Good, Good, Good}
 	deltaTs := []uint64{0, 0, 1, 3, 8, 21}
 
 	var current *MemoryState
 	for i, rating := range ratings {
-		states := p.NextStates(current, 0.9, deltaTs[i])
+		states := f.NextStates(current, 0.9, deltaTs[i])
 		switch rating {
 		case Again:
 			current = &states.Again.Memory
@@ -203,9 +203,9 @@ func TestNextStatesMemoryStateLongTerm(t *testing.T) {
 }
 
 func TestLongTermScheduler(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.EnableShortTerm = false
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 	ratings := []Rating{Good, Good, Good, Good, Good, Good, Again, Again, Good, Good, Good, Good, Good}
@@ -247,7 +247,7 @@ func TestLongTermScheduler(t *testing.T) {
 }
 
 func BenchmarkRepeat(b *testing.B) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(b, defaultParams())
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 	for b.Loop() {
@@ -256,7 +256,7 @@ func BenchmarkRepeat(b *testing.B) {
 }
 
 func BenchmarkNext(b *testing.B) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(b, defaultParams())
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 	for b.Loop() {
@@ -268,7 +268,7 @@ func BenchmarkNext(b *testing.B) {
 }
 
 func BenchmarkRetrievability(b *testing.B) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(b, defaultParams())
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 	{
@@ -280,67 +280,5 @@ func BenchmarkRetrievability(b *testing.B) {
 	}
 	for b.Loop() {
 		_, _ = f.Retrievability(card, now)
-	}
-}
-
-func TestNewFSRSWithErrorRejectsInvalidRetention(t *testing.T) {
-	p := DefaultParam()
-	p.RequestRetention = 0
-
-	f, err := NewFSRSWithError(p)
-	if f != nil || !errors.Is(err, ErrInvalidRetention) {
-		t.Fatalf("expected nil and ErrInvalidRetention, got %v, %v", f, err)
-	}
-}
-
-func TestNewFSRSWithErrorClipsBeforeValidation(t *testing.T) {
-	p := DefaultParam()
-	p.W[20] = 0
-
-	f, err := NewFSRSWithError(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.W[20] != 0.1 || f.Decay != -0.1 {
-		t.Errorf("expected clipped W[20]=0.1 and Decay=-0.1, got %v and %v", f.W[20], f.Decay)
-	}
-}
-
-func TestNewFSRSFallbacksToDefaultOnInvalidInput(t *testing.T) {
-	p := DefaultParam()
-	p.W[0] = math.NaN()
-
-	fsrs := NewFSRS(p)
-	defaults := DefaultParam()
-	if !reflect.DeepEqual(fsrs.W, defaults.W) {
-		t.Fatalf("expected default weights fallback, got=%v", fsrs.W)
-	}
-	if fsrs.RequestRetention != defaults.RequestRetention {
-		t.Errorf("expected default RequestRetention=%v, got=%v", defaults.RequestRetention, fsrs.RequestRetention)
-	}
-	if fsrs.MaximumInterval != defaults.MaximumInterval {
-		t.Errorf("expected default MaximumInterval=%v, got=%v", defaults.MaximumInterval, fsrs.MaximumInterval)
-	}
-}
-
-func TestNewFSRSFallbacksOnInvalidRetention(t *testing.T) {
-	p := DefaultParam()
-	p.RequestRetention = 0
-
-	fsrs := NewFSRS(p)
-	defaults := DefaultParam()
-	if fsrs.RequestRetention != defaults.RequestRetention {
-		t.Errorf("expected default RequestRetention after fallback, got=%v", fsrs.RequestRetention)
-	}
-}
-
-func TestNewFSRSFallbacksOnInvalidMaximumInterval(t *testing.T) {
-	p := DefaultParam()
-	p.MaximumInterval = -1
-
-	fsrs := NewFSRS(p)
-	defaults := DefaultParam()
-	if fsrs.MaximumInterval != defaults.MaximumInterval {
-		t.Errorf("expected default MaximumInterval after fallback, got=%v", fsrs.MaximumInterval)
 	}
 }

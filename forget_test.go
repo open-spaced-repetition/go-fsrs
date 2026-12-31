@@ -8,8 +8,8 @@ import (
 )
 
 func TestForget(t *testing.T) {
-	p := DefaultParam()
-	fsrs := NewFSRS(p)
+	p := defaultParams()
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 

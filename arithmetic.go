@@ -28,31 +28,6 @@ func linearDamping(deltaD float64, oldD float64) float64 {
 	return (10.0 - oldD) * deltaD / 9.0
 }
 
-func defaultDecayAndFactor() (float64, float64) {
-	w := DefaultWeights()
-	decay := -w[20]
-	factor := math.Pow(0.9, 1.0/decay) - 1.0
-	return decay, factor
-}
-
-func (p *Parameters) decayAndFactor() (float64, float64) {
-	// Only the decay inputs decide the fallback. A fitted W[20] stays in use
-	// when another field fails validation, e.g. a zero RequestRetention on a
-	// directly-constructed Parameters (#106).
-	if w20 := p.W[20]; !isFinite(w20) || w20 <= 0 {
-		return defaultDecayAndFactor()
-	}
-
-	decay := -p.W[20]
-	factor := math.Pow(0.9, 1.0/decay) - 1.0
-
-	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor == 0 {
-		return defaultDecayAndFactor()
-	}
-
-	return decay, factor
-}
-
 func (m *FSRS6) initStability(r Rating) float64 {
 	return min(max(m.config.Weights[r-1], 0.1), SMax)
 }

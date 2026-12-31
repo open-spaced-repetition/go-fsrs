@@ -15,7 +15,7 @@ func isFiniteValue(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-// clampMemoryForMigration mirrors the memory clamp in the "Migrating from v3"
+// clampMemoryForMigration mirrors the memory clamp in the "From v3 to v4"
 // documented migration recipe. Keep it in sync with the guide.
 func clampMemoryForMigration(v, lo, hi float64) float64 {
 	if math.IsNaN(v) {
@@ -85,7 +85,7 @@ func v3CorruptCard(now time.Time) Card {
 	}
 }
 
-func assertSchedulable(t *testing.T, f *FSRS, card Card, now time.Time) SchedulingInfo {
+func assertSchedulable(t *testing.T, f *Scheduler, card Card, now time.Time) SchedulingInfo {
 	t.Helper()
 
 	info, err := f.Next(card, now, Good)
@@ -147,7 +147,7 @@ func TestExportedBounds(t *testing.T) {
 
 func TestV3CardMigrationRecipe(t *testing.T) {
 	now := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 
 	t.Run("corrupt card is rejected before migration", func(t *testing.T) {
 		card := v3CorruptCard(now)
@@ -362,9 +362,9 @@ func TestV3CardMigrationRecipe(t *testing.T) {
 	})
 
 	t.Run("long-term scheduler", func(t *testing.T) {
-		p := DefaultParam()
+		p := defaultParams()
 		p.EnableShortTerm = false
-		longTerm := NewFSRS(p)
+		longTerm := newScheduler(t, p)
 
 		migrated := migrateCard(v3CorruptCard(now), now)
 		assertSchedulable(t, longTerm, migrated, now)

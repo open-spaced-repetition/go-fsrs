@@ -61,7 +61,7 @@ func TestDateDiffRawFullDay(t *testing.T) {
 }
 
 func TestRetrievabilityRawVsCalendar(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	card := Card{
 		Stability:  5.0,
 		Difficulty: 5.0,
@@ -81,7 +81,7 @@ func TestRetrievabilityRawVsCalendar(t *testing.T) {
 }
 
 func TestRetrievabilityReversedDates(t *testing.T) {
-	f := NewFSRS(DefaultParam())
+	f := newScheduler(t, defaultParams())
 	card := Card{
 		Stability:  5.0,
 		Difficulty: 5.0,
@@ -98,7 +98,7 @@ func TestRetrievabilityReversedDates(t *testing.T) {
 }
 
 func TestHardInterpolation(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 
 	p.LearningSteps = []float64{1}
 	hard := hardDelayMinutes(p.LearningSteps)
@@ -120,7 +120,7 @@ func TestHardInterpolation(t *testing.T) {
 }
 
 func TestGoodDelayMinutesBoundary(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 
 	p.LearningSteps = []float64{1, 10}
 	delay, ok := goodDelayMinutes(p.LearningSteps, 2)
@@ -167,9 +167,9 @@ func TestGoodDelayMinutesBoundary(t *testing.T) {
 }
 
 func TestHardDelayMinutesIntegration(t *testing.T) {
-	p := DefaultParam()
+	p := defaultParams()
 	p.LearningSteps = []float64{1, 10}
-	fsrs := NewFSRS(p)
+	fsrs := newScheduler(t, p)
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 

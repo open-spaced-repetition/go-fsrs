@@ -29,7 +29,7 @@ func TestConvertV45WeightsParity(t *testing.T) {
 }
 
 func TestDefaultWeights(t *testing.T) {
-	w := DefaultWeights()
+	w := DefaultFSRS6Weights()
 	if len(w) != 21 {
 		t.Fatalf("expected 21 weights, got %d", len(w))
 	}
@@ -179,13 +179,13 @@ func TestConvertV45WeightsProducesValidFSRS(t *testing.T) {
 	}
 
 	// Verify converted weights produce a valid FSRS instance
-	p := DefaultParam()
-	p.W = w
-	if err := p.Validate(); err != nil {
+	p := defaultParams()
+	p.Weights = w
+	if err := p.FSRS6Config.Validate(); err != nil {
 		t.Errorf("converted weights should pass Validate: %v", err)
 	}
 
-	f := NewFSRS(p)
+	f := newScheduler(t, p)
 	card := NewCard()
 	now := time.Now()
 
@@ -205,12 +205,12 @@ func TestConvertV45WeightsProducesValidFSRS(t *testing.T) {
 	}
 }
 
-func TestMigrateWeights(t *testing.T) {
+func TestMigrateFSRS6Weights(t *testing.T) {
 	t.Run("length 17 parity", func(t *testing.T) {
 		v17 := []float64{
 			0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29, 2.61,
 		}
-		w, err := MigrateWeights(v17)
+		w, err := MigrateFSRS6Weights(v17)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -226,7 +226,7 @@ func TestMigrateWeights(t *testing.T) {
 		v19 := []float64{
 			0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29, 2.61, 1.0, 2.0,
 		}
-		w, err := MigrateWeights(v19)
+		w, err := MigrateFSRS6Weights(v19)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -243,7 +243,7 @@ func TestMigrateWeights(t *testing.T) {
 		for i := 0; i < 21; i++ {
 			v21[i] = float64(i) + 0.1
 		}
-		w, err := MigrateWeights(v21)
+		w, err := MigrateFSRS6Weights(v21)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -255,7 +255,7 @@ func TestMigrateWeights(t *testing.T) {
 	})
 
 	t.Run("invalid length", func(t *testing.T) {
-		_, err := MigrateWeights([]float64{1.0, 2.0})
+		_, err := MigrateFSRS6Weights([]float64{1.0, 2.0})
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -272,7 +272,7 @@ func TestMigrateWeights(t *testing.T) {
 		v19 := []float64{
 			0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29, 2.61, 1.0, math.NaN(),
 		}
-		_, err := MigrateWeights(v19)
+		_, err := MigrateFSRS6Weights(v19)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -289,7 +289,7 @@ func TestMigrateWeights(t *testing.T) {
 		v19 := []float64{
 			0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29, 2.61, 1.0, math.Inf(1),
 		}
-		_, err := MigrateWeights(v19)
+		_, err := MigrateFSRS6Weights(v19)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -308,7 +308,7 @@ func TestMigrateWeights(t *testing.T) {
 			v21[i] = float64(i) + 0.1
 		}
 		v21[20] = math.NaN()
-		_, err := MigrateWeights(v21)
+		_, err := MigrateFSRS6Weights(v21)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -322,7 +322,7 @@ func TestMigrateWeights(t *testing.T) {
 	})
 
 	t.Run("empty slice", func(t *testing.T) {
-		_, err := MigrateWeights([]float64{})
+		_, err := MigrateFSRS6Weights([]float64{})
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -336,8 +336,8 @@ func TestMigrateWeights(t *testing.T) {
 	})
 
 	t.Run("sentinels are distinguishable", func(t *testing.T) {
-		_, lengthErr := MigrateWeights([]float64{})
-		_, valueErr := MigrateWeights([]float64{
+		_, lengthErr := MigrateFSRS6Weights([]float64{})
+		_, valueErr := MigrateFSRS6Weights([]float64{
 			0.4, 0.6, 2.4, 5.8, 4.93, 0.94, 0.86, 0.01, 1.49, 0.14, 0.94, 2.18, 0.05, 0.34, 1.26, 0.29, math.NaN(),
 		})
 

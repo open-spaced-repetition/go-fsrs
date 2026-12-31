@@ -60,7 +60,7 @@ type SchedulingInfo struct {
 }
 
 // RecordLog maps each Rating to the SchedulingInfo that would result from
-// choosing that rating. It is the return type of [FSRS.Repeat].
+// choosing that rating. It is the return type of [Scheduler.Repeat].
 type RecordLog map[Rating]SchedulingInfo
 
 // Rating represents the user's response when reviewing a card.
@@ -149,7 +149,7 @@ type NextStates struct {
 }
 
 // ReviewHistory represents a single past review event used to replay and
-// reconstruct card memory state via [FSRS.Reschedule].
+// reconstruct card memory state via [Scheduler.Reschedule].
 type ReviewHistory struct {
 	Rating        Rating    `json:"Rating"`
 	Review        time.Time `json:"Review"`
@@ -160,14 +160,14 @@ type ReviewHistory struct {
 	ScheduledDays uint64    `json:"ScheduledDays"`
 }
 
-// RescheduleResult holds the output of [FSRS.Reschedule]: the full replay
+// RescheduleResult holds the output of [Scheduler.Reschedule]: the full replay
 // history and an optional final reschedule item when the card needs updating.
 type RescheduleResult struct {
 	Collections    []SchedulingInfo `json:"Collections"`
 	RescheduleItem *SchedulingInfo  `json:"RescheduleItem"`
 }
 
-// RescheduleOptions configures the behaviour of [FSRS.Reschedule].
+// RescheduleOptions configures the behaviour of [Scheduler.Reschedule].
 type RescheduleOptions struct {
 	SkipManual        bool      `json:"SkipManual"`
 	UpdateMemoryState bool      `json:"UpdateMemoryState"`
