@@ -93,7 +93,7 @@ func TestSameDayFormulaNeedsShortTerm(t *testing.T) {
 	state := &MemoryState{Stability: 10, Difficulty: 5}
 	shortTerm := defaultFSRS6(t).Step(state, 0, Easy).Stability
 	longTerm := fsrs6With(t, func(c *FSRS6Config) { c.EnableShortTerm = false })
-	// Without the same-day formula, a review at full recall changes nothing.
+	// Without the same-day formula, a review at full recall keeps the stability.
 	if got := longTerm.Step(state, 0, Easy).Stability; got != 10 || shortTerm <= 10 {
 		t.Errorf("stability = %v without EnableShortTerm and %v with it, want 10 and more than 10", got, shortTerm)
 	}
