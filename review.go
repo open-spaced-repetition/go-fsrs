@@ -8,8 +8,8 @@ import (
 
 // review is a single scheduling pass over a card.
 type review struct {
-	model  *FSRS6
-	config *Parameters
+	model  Model
+	config *SchedulerConfig
 
 	last    Card
 	current Card
@@ -34,11 +34,10 @@ type implScheduler interface {
 	reviewState(Rating) SchedulingInfo
 }
 
-func (f *FSRS) newReview(card Card, now time.Time) *review {
-	model := f.model()
+func (s *Scheduler) newReview(card Card, now time.Time) *review {
 	r := &review{
-		model:      &model,
-		config:     &f.Parameters,
+		model:      s.model,
+		config:     &s.config,
 		next:       make(RecordLog),
 		last:       card,
 		current:    card,
@@ -52,10 +51,10 @@ func (f *FSRS) newReview(card Card, now time.Time) *review {
 		if !card.LastReview.IsZero() {
 			r.elapsedDays = float64(dateDiffInDays(card.LastReview, now))
 		}
-		r.retrievability = model.ForgettingCurve(memoryOf(&card), r.elapsedDays)
+		r.retrievability = s.model.ForgettingCurve(memoryOf(&card), r.elapsedDays)
 	}
 
-	if !f.EnableShortTerm {
+	if s.model.longTermOnly() {
 		r.impl = longTermScheduler{r}
 	} else {
 		r.impl = basicScheduler{r}

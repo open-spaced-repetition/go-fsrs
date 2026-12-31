@@ -212,7 +212,7 @@ func TestCustomLearningSteps(t *testing.T) {
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
 	p.LearningSteps = []float64{1, 10, 60}
-	s := NewFSRS(p).newReview(card, now)
+	s := NewFSRS(p).scheduler().newReview(card, now)
 	schedulingCards := s.preview()
 
 	againCard := schedulingCards[Again].Card
@@ -234,7 +234,7 @@ func TestCustomLearningSteps(t *testing.T) {
 	}
 
 	p.LearningSteps = []float64{}
-	s = NewFSRS(p).newReview(card, now)
+	s = NewFSRS(p).scheduler().newReview(card, now)
 	schedulingCards = s.preview()
 	goodCard = schedulingCards[Good].Card
 	if goodCard.State != Review {

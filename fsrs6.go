@@ -6,12 +6,17 @@ import (
 )
 
 // FSRS6Config configures an [FSRS6] model.
+//
+// The JSON of a v4 Parameters value can be decoded into it, and into a
+// [SchedulerConfig] for the remaining fields.
 type FSRS6Config struct {
 	Weights FSRS6Weights `json:"Weights"`
 	// EnableShortTerm selects the same-day formulas for reviews on the day of
-	// the previous one.
+	// the previous one. When it is false, the scheduler also ignores
+	// LearningSteps and RelearningSteps, and every review schedules the card at
+	// least one day ahead, or MaximumInterval if that is shorter.
 	EnableShortTerm bool `json:"EnableShortTerm"`
-	// NumRelearningSteps is the number of relearning steps of the scheduler.
+	// NumRelearningSteps is the number of RelearningSteps of the scheduler.
 	// With two or more, it lowers the limit of W[17] and W[18], so that the
 	// steps do not leave a card with more stability than before the lapse.
 	NumRelearningSteps int `json:"NumRelearningSteps"`
@@ -73,6 +78,21 @@ func NewFSRS6(config FSRS6Config) (*FSRS6, error) {
 // Config returns the configuration of the model, with the weights clipped.
 func (m *FSRS6) Config() FSRS6Config {
 	return m.config
+}
+
+func (m *FSRS6) checkScheduler(config *SchedulerConfig) error {
+	if m == nil || m.decay == 0 {
+		return &Error{Code: ErrCodeInvalidInput, Message: "fsrs: the FSRS-6 model must be created with NewFSRS6"}
+	}
+	// The limit of W[17] and W[18] is the same for no step and for one.
+	if steps := len(config.RelearningSteps); max(steps, 1) != max(m.config.NumRelearningSteps, 1) {
+		return &Error{Code: ErrCodeInvalidSteps, Message: fmt.Sprintf("fsrs: NumRelearningSteps is %d in the model, but the scheduler has %d RelearningSteps", m.config.NumRelearningSteps, steps)}
+	}
+	return nil
+}
+
+func (m *FSRS6) longTermOnly() bool {
+	return !m.config.EnableShortTerm
 }
 
 // ForgettingCurve implements [Model].

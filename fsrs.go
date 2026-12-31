@@ -1,10 +1,6 @@
 package fsrs
 
-import (
-	"fmt"
-	"math"
-	"time"
-)
+import "time"
 
 // FSRS implements the Free Spaced Repetition Scheduler algorithm.
 // The zero value is unusable. Initialize it with [NewFSRS] or [NewFSRSWithError].
@@ -35,52 +31,65 @@ func NewFSRSWithError(param Parameters) (*FSRS, error) {
 	return &FSRS{Parameters: param}, nil
 }
 
-// Repeat previews the scheduling result for all four ratings (Again, Hard, Good, Easy)
-// without modifying any card state. Returns a RecordLog keyed by Rating.
-// Returns an error if the card or computed results are invalid.
+// scheduler returns the scheduler of the current parameters, which callers can
+// change at any time.
+func (p *Parameters) scheduler() *Scheduler {
+	model := p.model()
+	return &Scheduler{model: &model, config: p.schedulerConfig()}
+}
+
+func (p *Parameters) schedulerConfig() SchedulerConfig {
+	return SchedulerConfig{
+		RequestRetention: p.RequestRetention,
+		MaximumInterval:  p.MaximumInterval,
+		EnableFuzz:       p.EnableFuzz,
+		LearningSteps:    p.LearningSteps,
+		RelearningSteps:  p.RelearningSteps,
+	}
+}
+
+// Repeat is [Scheduler.Repeat].
 func (f *FSRS) Repeat(card Card, now time.Time) (RecordLog, error) {
-	if err := validateCard(card, now); err != nil {
-		return RecordLog{}, err
-	}
-	log := f.newReview(card, now).preview()
-	for _, rating := range []Rating{Again, Hard, Good, Easy} {
-		if err := validateResult(log[rating].Card); err != nil {
-			return RecordLog{}, err
-		}
-	}
-	return log, nil
+	return f.scheduler().Repeat(card, now)
 }
 
-// Next applies a single review with the given grade and returns the updated card
-// and its review log. Returns an error if the grade, card, or computed result is invalid.
+// Next is [Scheduler.Next].
 func (f *FSRS) Next(card Card, now time.Time, grade Rating) (SchedulingInfo, error) {
-	if err := validateRating(grade); err != nil {
-		return SchedulingInfo{}, err
-	}
-	if err := validateCard(card, now); err != nil {
-		return SchedulingInfo{}, err
-	}
-	info := f.newReview(card, now).rate(grade)
-	if err := validateResult(info.Card); err != nil {
-		return SchedulingInfo{}, err
-	}
-	return info, nil
+	return f.scheduler().Next(card, now, grade)
 }
 
-// Retrievability returns the current retrievability (probability of recall) for
-// the given card at the specified time. Returns 0 for New cards or cards with no
-// LastReview. Returns an error if the card state is invalid or stability is
-// non-finite or below SMin.
+// Retrievability is [Scheduler.Retrievability].
 func (f *FSRS) Retrievability(card Card, now time.Time) (float64, error) {
-	if card.State == New || card.LastReview.IsZero() {
-		return 0, nil
-	}
-	if !isValidState(card.State) {
-		return 0, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid card state: %d", card.State)}
-	}
-	if !isFinite(card.Stability) || card.Stability < SMin {
-		return 0, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid stability for retrievability calculation: %v (minimum %v)", card.Stability, SMin)}
-	}
-	elapsedDays := math.Max(0, dateDiffRaw(card.LastReview, now))
-	return f.Parameters.ForgettingCurve(elapsedDays, card.Stability), nil
+	return f.scheduler().Retrievability(card, now)
+}
+
+// Reschedule is [Scheduler.Reschedule].
+func (f *FSRS) Reschedule(card Card, reviews []ReviewHistory, opts RescheduleOptions) (RescheduleResult, error) {
+	return f.scheduler().Reschedule(card, reviews, opts)
+}
+
+// Forget is [Scheduler.Forget].
+func (f *FSRS) Forget(card Card, now time.Time, resetCount bool) (SchedulingInfo, error) {
+	return f.scheduler().Forget(card, now, resetCount)
+}
+
+// Rollback is [Scheduler.Rollback].
+func (f *FSRS) Rollback(card Card, log ReviewLog) (Card, error) {
+	return f.scheduler().Rollback(card, log)
+}
+
+// MemoryState is [Scheduler.MemoryState].
+func (f *FSRS) MemoryState(history ReviewEntries, startingState *MemoryState) (*MemoryState, error) {
+	return f.scheduler().MemoryState(history, startingState)
+}
+
+// HistoricalMemoryStates is [Scheduler.HistoricalMemoryStates].
+func (f *FSRS) HistoricalMemoryStates(history ReviewEntries, startingState *MemoryState) ([]MemoryState, error) {
+	return f.scheduler().HistoricalMemoryStates(history, startingState)
+}
+
+// MemoryStateFromSM2 is [FSRS6.MemoryStateFromSM2].
+func (f *FSRS) MemoryStateFromSM2(easeFactor, interval, sm2Retention float64) (*MemoryState, error) {
+	model := f.model()
+	return model.MemoryStateFromSM2(easeFactor, interval, sm2Retention)
 }

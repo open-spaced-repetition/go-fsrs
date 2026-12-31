@@ -8,7 +8,7 @@ import (
 )
 
 func TestApplyFuzz(t *testing.T) {
-	s := NewFSRS(DefaultParam())
+	s := newScheduler(t, defaultParams())
 	for _, tc := range []struct {
 		name     string
 		interval float64
@@ -25,9 +25,9 @@ func TestApplyFuzz(t *testing.T) {
 	for _, tc := range []struct{ interval, elapsed, maximum float64 }{
 		{2.5, 0, 36500}, {3, 0, 36500}, {5, 4, 36500}, {100, 0, 36500}, {100, 0, 5},
 	} {
-		p := DefaultParam()
+		p := defaultParams()
 		p.MaximumInterval = tc.maximum
-		s := NewFSRS(p)
+		s := newScheduler(t, p)
 		got := s.ApplyFuzz(tc.interval, tc.elapsed, true)
 		if want := applyFuzz(tc.interval, tc.elapsed, tc.maximum, Alea("").Double()); got != want {
 			t.Errorf("%+v: got %v, want %v", tc, got, want)
@@ -116,9 +116,9 @@ func TestFuzzRanges(t *testing.T) {
 // generator.
 func TestReviewSharesTheFuzzDraw(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	p := DefaultParam()
+	p := defaultParams()
 	p.EnableFuzz = true
-	s := NewFSRS(p)
+	s := newScheduler(t, p)
 	fuzzed := 0
 	for i := range 500 {
 		now := start.Add(time.Duration(i) * time.Hour)
@@ -135,7 +135,7 @@ func TestReviewSharesTheFuzzDraw(t *testing.T) {
 		// Later calls reuse the draw, so check several intervals.
 		for _, stability := range []float64{1, 3, 12, 0.5 + float64(i), 400} {
 			memory := Card{Stability: stability}
-			interval := capInterval(math.Round(r.model.NextInterval(memoryOf(&memory), p.RequestRetention)), p.MaximumInterval)
+			interval := capInterval(math.Round(s.model.NextInterval(memoryOf(&memory), p.RequestRetention)), p.MaximumInterval)
 			want := interval
 			if interval >= minFuzzInterval {
 				want = applyFuzz(interval, float64(elapsed), p.MaximumInterval, Alea(seed).Double())
@@ -167,9 +167,9 @@ func TestSchedulerDrawsFuzzOnlyWhenNeeded(t *testing.T) {
 		{"long interval", true, 100, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableFuzz = tc.fuzz
-			s := NewFSRS(p).newReview(card, now)
+			s := newScheduler(t, p).newReview(card, now)
 			s.interval(&Card{Stability: tc.stability})
 			if drawn := s.fuzzFactor >= 0; drawn != tc.drawn {
 				t.Errorf("fuzz factor drawn = %v, want %v", drawn, tc.drawn)
@@ -218,12 +218,12 @@ func TestFuzzedSchedules(t *testing.T) {
 		{"basic learning floor", false, nil, card(Learning, 2, 19), [3][4]uint64{{1, 11, 20, 33}, {1, 13, 22, 36}, {1, 15, 24, 41}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := DefaultParam()
+			p := defaultParams()
 			p.EnableFuzz = true
 			p.EnableShortTerm = !tc.longTerm
 			p.LearningSteps, p.RelearningSteps = tc.steps, tc.steps
 			for i, draw := range []float64{0, 0.4, 0.99} {
-				s := NewFSRS(p).newReview(tc.card, start)
+				s := newScheduler(t, p).newReview(tc.card, start)
 				s.fuzzFactor = draw
 				preview := s.preview()
 				for j, days := range tc.want[i] {
@@ -244,11 +244,11 @@ func TestFuzzedSchedules(t *testing.T) {
 func TestFuzzSeed(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	card := Card{State: Review, Stability: 60, Difficulty: 5, Reps: 4, LastReview: now.AddDate(0, 0, -70)}
-	p := DefaultParam()
+	p := defaultParams()
 	p.EnableFuzz = true
 	for _, shortTerm := range []bool{true, false} {
 		p.EnableShortTerm = shortTerm
-		s := NewFSRS(p).newReview(card, now)
+		s := newScheduler(t, p).newReview(card, now)
 		s.rate(Good)
 		seed := fmt.Sprintf("%d_5_300.000000", now.UnixMilli())
 		if want := Alea(seed).Double(); s.fuzzFactor != want {

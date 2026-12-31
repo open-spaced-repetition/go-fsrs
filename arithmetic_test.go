@@ -13,7 +13,7 @@ func TestSchedulerInterval(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		p := DefaultParam()
 		p.RequestRetention = float64(i) / 10
-		intervalList = append(intervalList, NewFSRS(p).newReview(card, card.Due).interval(&Card{Stability: 1}))
+		intervalList = append(intervalList, NewFSRS(p).scheduler().newReview(card, card.Due).interval(&Card{Stability: 1}))
 	}
 	wantIntervalList := []float64{36500, 34793, 2508, 387, 90, 27, 9, 3, 1, 1}
 	if !reflect.DeepEqual(intervalList, wantIntervalList) {

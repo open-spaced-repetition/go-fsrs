@@ -31,11 +31,14 @@ func FuzzRanges() []fuzzRange {
 // ApplyFuzz applies interval randomization to avoid all cards being due on
 // the same day. Returns the interval unchanged when enableFuzz is false or
 // the interval is below the fuzz threshold (2.5 days).
-func (p *Parameters) ApplyFuzz(interval float64, elapsedDays float64, enableFuzz bool) float64 {
+//
+// It has no card to seed the generator with, so the same arguments always give
+// the same result. [Scheduler.Next] and [Scheduler.Repeat] seed it per review.
+func (s *Scheduler) ApplyFuzz(interval float64, elapsedDays float64, enableFuzz bool) float64 {
 	if !enableFuzz || interval < minFuzzInterval {
 		return interval
 	}
-	return applyFuzz(interval, elapsedDays, p.MaximumInterval, Alea("").Double())
+	return applyFuzz(interval, elapsedDays, s.config.MaximumInterval, Alea("").Double())
 }
 
 func applyFuzz(interval, elapsedDays, maximumInterval, fuzzFactor float64) float64 {
