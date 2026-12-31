@@ -104,9 +104,7 @@ func TestMemoryStateAllRatings(t *testing.T) {
 
 func TestMemoryStateLongTerm(t *testing.T) {
 	p := defaultParams()
-	p.Weights[17] = 0
-	p.Weights[18] = 0
-	p.Weights[19] = 0
+	p.EnableShortTerm = false
 	f := newScheduler(t, p)
 
 	ratings := []Rating{Again, Good, Good, Good, Good, Good}
@@ -139,6 +137,11 @@ func TestMemoryStateLongTerm(t *testing.T) {
 
 	if math.Abs(result.Stability-current.Stability) > 1e-10 {
 		t.Errorf("stability mismatch: MemoryState=%.10f, NextStates=%.10f", result.Stability, current.Stability)
+	}
+	// From fsrs-rs, as in TestNextStatesMemoryStateLongTerm. The same-day
+	// weights are not zero here, so using them would change the result.
+	if got := roundFloat(result.Stability, 4); got != 53.3351 {
+		t.Errorf("stability: got %.4f, want 53.3351", got)
 	}
 }
 

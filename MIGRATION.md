@@ -37,10 +37,11 @@ if err != nil {
 | `Parameters`, `DefaultParam()` | `FSRS6Config`, `DefaultFSRS6Config()` for `Weights` and `EnableShortTerm`; `SchedulerConfig`, `DefaultSchedulerConfig()` for the other fields |
 | `NewFSRS(p)`, `NewFSRSWithError(p)` | `NewFSRS6(modelConfig)` and `NewScheduler(model, config)` |
 | `*FSRS` | `*Scheduler`, with the same methods except the ones below |
-| `f.W`, `f.RequestRetention` and the other fields | `model.Config().Weights` and `s.Config()` |
+| `f.W`, `f.EnableShortTerm` | `model.Config().Weights`, `model.Config().EnableShortTerm` |
+| `f.RequestRetention` and the other fields | `s.Config()` |
 | `p.Validate()` | `modelConfig.Validate()` and `config.Validate()` |
 | `f.MemoryStateFromSM2(...)` | `model.MemoryStateFromSM2(...)` |
-| `ForgettingCurve(elapsedDays, stability)` | `model.ForgettingCurve(state, elapsedDays)`, with the arguments in the other order |
+| `ForgettingCurve(elapsedDays, stability)` | `model.ForgettingCurve(fsrs.MemoryState{Stability: stability}, elapsedDays)`; FSRS-6 does not use the difficulty here |
 | `p.NextState(...)`, `p.NextStates(...)`, `p.ApplyFuzz(...)` | The same methods on `*Scheduler` |
 | `p.NewBasicScheduler(card, now)`, `p.NewLongTermScheduler(card, now)` | `NewScheduler`; the long-term rules apply when `EnableShortTerm` is false |
 | `Scheduler`, one pass over a card, with `Preview()` and `Review(grade)` | `s.Repeat(card, now)` and `s.Next(card, now, grade)`, which return errors. `Scheduler` is now the type that replaces `*FSRS` |
@@ -51,8 +52,9 @@ if err != nil {
 What behaves differently:
 
 - Weights outside the supported ranges are still clipped, but any other invalid
-  value is an error, and so are weights that are all zero. `NewFSRS` used to
-  replace every parameter, including the weights, with the defaults.
+  value is an error, and so are weights that are all zero. When a value was
+  still invalid after clipping, `NewFSRS` replaced every parameter, including
+  the weights, with the defaults.
 - `NextState`, `NextStates` and `ForgettingCurve` always use the clipped weights.
   In v4, a `Parameters` that did not come from `NewFSRS` used them as given.
 - A `Scheduler` cannot be changed after it is created. To change the retention,
