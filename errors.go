@@ -77,13 +77,15 @@ var (
 		Message: "fsrs: due is required for manual rating when state is not New",
 	}
 
-	// ErrInvalidWeightsLength is returned when migrating weights with a length other than 17, 19, or 21.
+	// ErrInvalidWeightsLength matches errors returned for weights with the wrong length: other than
+	// 17, 19, or 21 when migrating, or other than 21 when decoding FSRS6Weights.
 	ErrInvalidWeightsLength = &Error{
 		Code:    ErrCodeInvalidWeightsLength,
 		Message: "fsrs: invalid weights slice length: must be 17, 19, or 21",
 	}
 
-	// ErrInvalidWeightsValue matches errors returned when any weight parameter is NaN or Inf.
+	// ErrInvalidWeightsValue matches errors returned when a weight is NaN or Inf,
+	// or when the config of an FSRS-6 model has no weights.
 	ErrInvalidWeightsValue = &Error{
 		Code:    ErrCodeInvalidWeightsValue,
 		Message: "fsrs: invalid weights value: must be finite",
@@ -107,7 +109,8 @@ var (
 		Message: "fsrs: invalid MaximumInterval: must be in (0, 36500]",
 	}
 
-	// ErrInvalidSteps matches errors returned by Validate when a learning or relearning step is invalid.
+	// ErrInvalidSteps matches errors returned by Validate when a learning or relearning step,
+	// or NumRelearningSteps, is invalid.
 	ErrInvalidSteps = &Error{
 		Code:    ErrCodeInvalidSteps,
 		Message: "fsrs: invalid steps: must be finite and >= 0",

@@ -10,7 +10,7 @@ func (f *FSRS) computeMemoryStates(history ReviewEntries, startingState *MemoryS
 		return nil, &Error{Code: ErrCodeInvalidInput, Message: "fsrs: history must not be empty"}
 	}
 
-	decay, factor := f.decayAndFactor()
+	model := f.model()
 
 	var states []MemoryState
 	if returnAll {
@@ -33,12 +33,8 @@ func (f *FSRS) computeMemoryStates(history ReviewEntries, startingState *MemoryS
 			return nil, &Error{Code: ErrCodeInvalidInput, Message: "fsrs: invalid delta_t, must be a finite non-negative number"}
 		}
 
-		item := f.nextStateInner(&MemoryState{
-			Stability:  cur.Stability,
-			Difficulty: cur.Difficulty,
-		}, f.RequestRetention, review.DeltaT, review.Rating, decay, factor)
-
-		cur = &item.Memory
+		next := model.Step(cur, review.DeltaT, review.Rating)
+		cur = &next
 		if returnAll {
 			states = append(states, *cur)
 		}
@@ -81,33 +77,6 @@ func (f *FSRS) HistoricalMemoryStates(history ReviewEntries, startingState *Memo
 // easeFactor must be finite and > 1; interval must be finite and >= 0;
 // sm2Retention must be finite and in (0, 1) exclusive.
 func (f *FSRS) MemoryStateFromSM2(easeFactor, interval, sm2Retention float64) (*MemoryState, error) {
-	if !isFinite(easeFactor) || easeFactor <= 1 {
-		return nil, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid easeFactor: %v (must be finite and > 1)", easeFactor)}
-	}
-	if !isFinite(interval) || interval < 0 {
-		return nil, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid interval: %v (must be a finite non-negative number)", interval)}
-	}
-	if !isFinite(sm2Retention) || sm2Retention <= 0 || sm2Retention >= 1 {
-		return nil, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: invalid sm2Retention: %v (must be finite and in (0, 1))", sm2Retention)}
-	}
-
-	decay, factor := f.decayAndFactor()
-
-	stability := math.Max(interval, SMin) * factor / (math.Pow(sm2Retention, 1/decay) - 1)
-
-	w8 := f.W[8]
-	w9 := f.W[9]
-	w10 := f.W[10]
-
-	difficulty := 11 - (easeFactor-1)/
-		(math.Exp(w8)*math.Pow(stability, -w9)*math.Expm1((1-sm2Retention)*w10))
-
-	if !isFinite(stability) || !isFinite(difficulty) {
-		return nil, &Error{Code: ErrCodeInvalidInput, Message: fmt.Sprintf("fsrs: computed memory state is not finite (stability=%v, difficulty=%v)", stability, difficulty)}
-	}
-
-	return &MemoryState{
-		Stability:  constrainStability(stability),
-		Difficulty: constrainDifficulty(difficulty),
-	}, nil
+	model := f.model()
+	return model.MemoryStateFromSM2(easeFactor, interval, sm2Retention)
 }

@@ -46,8 +46,8 @@ func (bs basicScheduler) newState(grade Rating) SchedulingInfo {
 	}
 
 	next := bs.current
-	next.Difficulty = constrainDifficulty(bs.parameters.initDifficulty(grade))
-	next.Stability = bs.parameters.initStability(grade)
+	next.Difficulty = constrainDifficulty(bs.model.initDifficulty(grade))
+	next.Stability = bs.model.initStability(grade)
 	steps := bs.parameters.LearningSteps
 	elapsed := bs.elapsedDays()
 
@@ -87,12 +87,12 @@ func (bs basicScheduler) newState(grade Rating) SchedulingInfo {
 
 func (bs basicScheduler) computeLearningStability(grade Rating, elapsedDays float64, retrievability float64) float64 {
 	if elapsedDays == 0 {
-		return bs.parameters.shortTermStability(bs.last.Stability, grade)
+		return bs.model.shortTermStability(bs.last.Stability, grade)
 	}
 	if grade == Again {
-		return bs.parameters.nextForgetStability(bs.last.Difficulty, bs.last.Stability, retrievability)
+		return bs.model.nextForgetStability(bs.last.Difficulty, bs.last.Stability, retrievability)
 	}
-	return bs.parameters.nextRecallStability(bs.last.Difficulty, bs.last.Stability, retrievability, grade)
+	return bs.model.nextRecallStability(bs.last.Difficulty, bs.last.Stability, retrievability, grade)
 }
 
 func (bs basicScheduler) learningState(grade Rating) SchedulingInfo {
@@ -103,11 +103,11 @@ func (bs basicScheduler) learningState(grade Rating) SchedulingInfo {
 
 	next := bs.current
 	elapsedDays := bs.elapsedDays()
-	next.Difficulty = bs.parameters.nextDifficulty(bs.last.Difficulty, grade)
+	next.Difficulty = bs.model.nextDifficulty(bs.last.Difficulty, grade)
 
 	var retrievability float64
 	if elapsedDays > 0 {
-		retrievability = bs.parameters.ForgettingCurve(elapsedDays, bs.last.Stability)
+		retrievability = bs.model.ForgettingCurve(MemoryState{Stability: bs.last.Stability}, elapsedDays)
 	}
 	next.Stability = bs.computeLearningStability(grade, elapsedDays, retrievability)
 
@@ -171,16 +171,16 @@ func (bs basicScheduler) reviewState(grade Rating) SchedulingInfo {
 	nextEasy := bs.current
 
 	if elapsedDays == 0 {
-		nextAgain.Difficulty = bs.parameters.nextDifficulty(difficulty, Again)
-		nextAgain.Stability = bs.parameters.shortTermStability(stability, Again)
-		nextHard.Difficulty = bs.parameters.nextDifficulty(difficulty, Hard)
-		nextHard.Stability = bs.parameters.shortTermStability(stability, Hard)
-		nextGood.Difficulty = bs.parameters.nextDifficulty(difficulty, Good)
-		nextGood.Stability = bs.parameters.shortTermStability(stability, Good)
-		nextEasy.Difficulty = bs.parameters.nextDifficulty(difficulty, Easy)
-		nextEasy.Stability = bs.parameters.shortTermStability(stability, Easy)
+		nextAgain.Difficulty = bs.model.nextDifficulty(difficulty, Again)
+		nextAgain.Stability = bs.model.shortTermStability(stability, Again)
+		nextHard.Difficulty = bs.model.nextDifficulty(difficulty, Hard)
+		nextHard.Stability = bs.model.shortTermStability(stability, Hard)
+		nextGood.Difficulty = bs.model.nextDifficulty(difficulty, Good)
+		nextGood.Stability = bs.model.shortTermStability(stability, Good)
+		nextEasy.Difficulty = bs.model.nextDifficulty(difficulty, Easy)
+		nextEasy.Stability = bs.model.shortTermStability(stability, Easy)
 	} else {
-		retrievability := bs.parameters.ForgettingCurve(elapsedDays, stability)
+		retrievability := bs.model.ForgettingCurve(MemoryState{Stability: stability}, elapsedDays)
 		bs.Scheduler.nextDs(&nextAgain, &nextHard, &nextGood, &nextEasy, difficulty, stability, retrievability)
 	}
 

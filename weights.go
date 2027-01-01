@@ -1,12 +1,35 @@
 package fsrs
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 )
 
 // Weights holds the 21 FSRS v6 weight parameters used by the scheduler.
 type Weights [21]float64
+
+// FSRS6Weights holds the 21 weights of an [FSRS6] model.
+type FSRS6Weights [21]float64
+
+// UnmarshalJSON decodes an array of exactly 21 weights. Without it, a shorter
+// array would be accepted and completed with zeros.
+func (w *FSRS6Weights) UnmarshalJSON(data []byte) error {
+	var weights []float64
+	if err := json.Unmarshal(data, &weights); err != nil {
+		return err
+	}
+	if len(weights) != len(w) {
+		return &Error{Code: ErrCodeInvalidWeightsLength, Message: fmt.Sprintf("fsrs: FSRS-6 needs %d weights, got %d", len(w), len(weights))}
+	}
+	copy(w[:], weights)
+	return nil
+}
+
+// DefaultFSRS6Weights returns the default weights of FSRS-6.
+func DefaultFSRS6Weights() FSRS6Weights {
+	return FSRS6Weights(DefaultWeights())
+}
 
 // DefaultWeights returns the default FSRS v6 weight values.
 func DefaultWeights() Weights {

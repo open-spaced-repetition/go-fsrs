@@ -441,10 +441,11 @@ func TestGoodAfterAgainAdvancesStep(t *testing.T) {
 
 func TestNextStateSingle(t *testing.T) {
 	p := DefaultParam()
+	m := p.model()
 
 	item := p.NextState(nil, 0.9, 0, Good)
-	if item.Memory.Stability != p.initStability(Good) {
-		t.Errorf("NextState new card stability mismatch: got=%v want=%v", item.Memory.Stability, p.initStability(Good))
+	if item.Memory.Stability != m.initStability(Good) {
+		t.Errorf("NextState new card stability mismatch: got=%v want=%v", item.Memory.Stability, m.initStability(Good))
 	}
 
 	current := &MemoryState{Stability: 5.0, Difficulty: 5.0}
@@ -746,18 +747,19 @@ func TestReviewStateZeroInterval(t *testing.T) {
 
 func TestNextStateElapsedZero(t *testing.T) {
 	p := DefaultParam()
+	m := p.model()
 
 	item := p.NextState(nil, 0.9, 0, Good)
-	if item.Memory.Stability != p.initStability(Good) {
-		t.Errorf("NextState new card: got stability=%v want=%v", item.Memory.Stability, p.initStability(Good))
+	if item.Memory.Stability != m.initStability(Good) {
+		t.Errorf("NextState new card: got stability=%v want=%v", item.Memory.Stability, m.initStability(Good))
 	}
-	if item.Memory.Difficulty != constrainDifficulty(p.initDifficulty(Good)) {
-		t.Errorf("NextState new card: got difficulty=%v want=%v", item.Memory.Difficulty, constrainDifficulty(p.initDifficulty(Good)))
+	if item.Memory.Difficulty != constrainDifficulty(m.initDifficulty(Good)) {
+		t.Errorf("NextState new card: got difficulty=%v want=%v", item.Memory.Difficulty, constrainDifficulty(m.initDifficulty(Good)))
 	}
 
 	current := &MemoryState{Stability: 5.0, Difficulty: 5.0}
 	item = p.NextState(current, 0.9, 0, Good)
-	expectedS := p.shortTermStability(5.0, Good)
+	expectedS := m.shortTermStability(5.0, Good)
 	if math.Abs(item.Memory.Stability-expectedS) > 1e-10 {
 		t.Errorf("NextState elapsed=0: got stability=%v want=%v", item.Memory.Stability, expectedS)
 	}
