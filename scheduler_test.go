@@ -206,42 +206,14 @@ func TestReviewStateAgainAlwaysRelearning(t *testing.T) {
 	}
 }
 
-func TestSchedulerReviewInvalidGradeReturnsZero(t *testing.T) {
-	p := DefaultParam()
-	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
-	learning := NewCard(now)
-	learning.State = Learning
-	learning.Stability = 2.5
-	learning.Difficulty = 5
-	learning.LastReview = now.Add(-time.Hour)
-	learning.RemainingSteps = 1
-	schedulers := map[string]*Scheduler{
-		"basic new":      p.NewBasicScheduler(NewCard(now), now),
-		"longterm new":   p.NewLongTermScheduler(NewCard(now), now),
-		"basic learning": p.NewBasicScheduler(learning, now),
-	}
-	for name, s := range schedulers {
-		for _, grade := range []Rating{Manual, Rating(-1), Rating(5), Rating(99)} {
-			if got := s.Review(grade); got != (SchedulingInfo{}) {
-				t.Errorf("%s: Review(%v) = %+v, want zero SchedulingInfo", name, grade, got)
-			}
-		}
-	}
-	for _, grade := range []Rating{Again, Hard, Good, Easy} {
-		if got := p.NewBasicScheduler(NewCard(now), now).Review(grade); got == (SchedulingInfo{}) {
-			t.Errorf("basic new: Review(%v) = zero SchedulingInfo, want non-zero", grade)
-		}
-	}
-}
-
 func TestCustomLearningSteps(t *testing.T) {
 	p := DefaultParam()
 	card := NewCard()
 	now := time.Date(2022, 11, 29, 12, 30, 0, 0, time.UTC)
 
 	p.LearningSteps = []float64{1, 10, 60}
-	s := p.NewBasicScheduler(card, now)
-	schedulingCards := s.Preview()
+	s := NewFSRS(p).newReview(card, now)
+	schedulingCards := s.preview()
 
 	againCard := schedulingCards[Again].Card
 	if againCard.State != Learning {
@@ -262,8 +234,8 @@ func TestCustomLearningSteps(t *testing.T) {
 	}
 
 	p.LearningSteps = []float64{}
-	s = p.NewBasicScheduler(card, now)
-	schedulingCards = s.Preview()
+	s = NewFSRS(p).newReview(card, now)
+	schedulingCards = s.preview()
 	goodCard = schedulingCards[Good].Card
 	if goodCard.State != Review {
 		t.Errorf("Good should graduate with no steps, got=%v", goodCard.State)
@@ -1143,5 +1115,28 @@ func TestHardDayScaleStepLearningCard(t *testing.T) {
 				t.Errorf("Hard should preserve RemainingSteps=1, got=%d", got.RemainingSteps)
 			}
 		})
+	}
+}
+
+// A card imported without its last review counts as reviewed today.
+func TestReviewCardWithoutLastReview(t *testing.T) {
+	f := NewFSRS(DefaultParam())
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	without := Card{State: Review, Stability: 10, Difficulty: 5}
+	today := without
+	today.LastReview = now
+
+	got, err := f.Repeat(without, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := f.Repeat(today, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rating := range []Rating{Again, Hard, Good, Easy} {
+		if got[rating].Card != want[rating].Card {
+			t.Errorf("%v: card = %+v, want %+v", rating, got[rating].Card, want[rating].Card)
+		}
 	}
 }

@@ -45,12 +45,6 @@ type Parameters struct {
 	// when EnableShortTerm is true. Steps of 1440 minutes or more are not
 	// capped by MaximumInterval.
 	RelearningSteps []float64 `json:"RelearningSteps"`
-	// seed is populated internally by the Scheduler before fuzz is applied.
-	// When calling [Parameters.ApplyFuzz] directly without going through a
-	// Scheduler (e.g. [FSRS.Repeat] or [FSRS.Next]), seed will be empty,
-	// producing deterministic but predictable fuzz output. To avoid this,
-	// always use the Scheduler-based APIs.
-	seed string
 }
 
 // DefaultParam returns a Parameters value initialized with sensible defaults:

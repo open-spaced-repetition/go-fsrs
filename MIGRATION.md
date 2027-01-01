@@ -484,3 +484,13 @@ migration.
 
 This guide covers v3.x to v4.x and FSRS-6, not v1/v2, FSRS-7, or the
 `optimizer` and `simulator` packages.
+
+## Changes since v4.2
+
+These changes are on the `main` branch, for v5:
+
+| v4.2 | v5 |
+| --- | --- |
+| `p.NewBasicScheduler(card, now)`, `p.NewLongTermScheduler(card, now)` | `NewFSRS(p)`, which uses the long-term rules when `EnableShortTerm` is false |
+| `Scheduler.Preview()` | `f.Repeat(card, now)`, which also returns an error |
+| `Scheduler.Review(grade)` | `f.Next(card, now, grade)`, which also returns an error |

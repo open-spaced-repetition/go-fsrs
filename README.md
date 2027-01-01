@@ -75,7 +75,7 @@ structured errors. This is the recommended entry point for most applications:
 | `MemoryState(history, start)` | `(*MemoryState, error)` | Derive stability/difficulty from `ReviewEntries`. |
 | `HistoricalMemoryStates(history, start)` | `([]MemoryState, error)` | All intermediate memory states. |
 
-### Low-level (`Parameters` / `Scheduler`)
+### Low-level (`Parameters`)
 
 `Parameters` exposes the raw FSRS algorithm — given a `MemoryState` and a rating,
 it computes the next stability, difficulty, and ideal review interval. There is no
@@ -89,24 +89,10 @@ math that the scheduler itself builds upon:
 | `NextStates(state, retention, days)` | `NextStates` |
 | `ApplyFuzz(interval, elapsedDays, enable)` | `float64` |
 
-`NewBasicScheduler` / `NewLongTermScheduler` return a lightweight `*Scheduler` that
-drives a single `Card` through steps and fuzz without validation. Neither `Preview()`
-nor `Review(grade)` returns an error:
-
-| Method | Returns |
-|---|---|
-| `Preview()` | `RecordLog` |
-| `Review(grade)` | `SchedulingInfo` |
-
 ```go
 p := fsrs.DefaultParam()
 next := p.NextState(&fsrs.MemoryState{Stability: 5.0, Difficulty: 5.0}, 0.9, 3, fsrs.Good)
 fmt.Println(next.Interval)
-
-now := time.Now()
-card := fsrs.NewCard(now)
-s := p.NewBasicScheduler(card, now)
-fmt.Println(s.Review(fsrs.Good).Card.Due)
 ```
 
 Enable interval fuzz with `p.EnableFuzz = true`. This will cause the scheduler to spread reviews across nearby days. The randomness is seeded per-card for reproducibility.
